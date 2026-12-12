@@ -12,6 +12,9 @@
   itself when full and then looked empty, dropping every queued press and
   release. It now holds 1024 entries and refuses new events when full.
 - 10 new headless tests for paste (158 total).
+- Linux builds: button labels fall back to Liberation Sans or DejaVu Sans
+  Bold when the macOS system fonts are missing (they rendered blank), and
+  the Makefile links `-lm` on Linux.
 
 ## 1.1.0 — signed in-app updates (macOS)
 

@@ -1084,6 +1084,29 @@ int main(int argc, char **argv)
             if (!font_shift) font_shift = TTF_OpenFont(fn, 8);
             font_title  = TTF_OpenFont(fn, 11);
         }
+        if (!font_btn) {
+            /* Not macOS (e.g. a Linux build): try common system fonts.
+             * Liberation Sans has Helvetica's metrics, so labels fit the
+             * buttons at the same sizes. */
+            static const char *other_fonts[] = {
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+                NULL
+            };
+            int k;
+            for (k = 0; other_fonts[k] && !font_btn; k++) {
+                fn = other_fonts[k];
+                font_btn = TTF_OpenFont(fn, 22);
+            }
+            if (font_btn) {
+                font_btn_lg = TTF_OpenFont(fn, 30);
+                font_btn_sm = TTF_OpenFont(fn, 17);
+                if (!font_title) font_title = TTF_OpenFont(fn, 14);
+                if (!font_shift) font_shift = TTF_OpenFont(fn, 16);
+            }
+        }
         if (!font_btn)
             fprintf(stderr, "Warning: could not load fonts\n");
         if (font_btn)    TTF_SetFontStyle(font_btn, TTF_STYLE_BOLD);
