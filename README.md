@@ -19,7 +19,7 @@ This port compiles the C emulator core natively for macOS and replaces the Andro
 - Universal binary (x86_64 + arm64) — runs natively on Intel and Apple Silicon
 - Native `.app` bundle and DMG installer
 - Calculator state saved to `~/.droid48/` on quit
-- 148 automated tests with headless and visual modes
+- 162 automated tests with headless and visual modes
 
 ## Prerequisites
 
@@ -38,7 +38,7 @@ cd macos
 make              # build binary
 make bundle       # create MAC48GX.app
 make dmg          # create DMG installer
-make test         # run 148 headless tests
+make test         # run 162 headless tests
 ```
 
 ### Apple Silicon only (arm64)
@@ -121,7 +121,7 @@ make test                              # headless (CI)
 ./macos/build/MAC48GX --test --delay 30  # visual with countdown
 ```
 
-148 automated tests covering arithmetic, trig, inverse trig, hyperbolic (via menus), logarithms, exponentials, powers, roots, polar conversions, atan2, angle modes (DEG/RAD), EEX notation, stack manipulation (SWAP/DROP/DUP/CLEAR), probability (COMB/PERM/factorial via MTH menu), π constant, and edge cases.
+162 automated tests covering arithmetic, trig, inverse trig, hyperbolic (via menus), logarithms, exponentials, powers, roots, polar conversions, atan2, angle modes (DEG/RAD), EEX notation, stack manipulation (SWAP/DROP/DUP/CLEAR), probability (COMB/PERM/factorial via MTH menu), π constant, clipboard paste, and edge cases.
 
 See [MANUAL_TESTS.md](MANUAL_TESTS.md) for manual tests covering vectors, matrices, complex numbers, base modes, and display modes.
 
@@ -148,7 +148,7 @@ macos/
 ├── x48_sdl.c       Buttons, thread-safe event queue, GetEvent()
 ├── lcd_mac.c       LCD display buffer (lcd.c without JNI)
 ├── test_harness.c  Headless test runner (no SDL2)
-├── test_cases.h    Shared test functions (148 tests)
+├── test_cases.h    Shared test functions (162 tests)
 ├── Info.plist      macOS app bundle metadata
 ├── MAC48GX.icns    App icon
 ├── Makefile        Build: all, bundle, dmg, test, clean
@@ -193,7 +193,7 @@ app/src/main/assets/
 - **Denis Bernard** — droid48 contributor.
 
 ### MAC48GX — This macOS Port
-- SDL2-based display, input, audio. Native .app bundle. 148 automated tests.
+- SDL2-based display, input, audio. Native .app bundle. 162 automated tests.
 - All new code in `macos/` licensed under GPL-3.0.
 
 ### Other
@@ -202,6 +202,14 @@ app/src/main/assets/
 - **Asana-Math** — math symbol font from droid48 assets.
 
 ## Changelog
+
+Full details in [CHANGELOG.md](CHANGELOG.md).
+
+### v1.2.0
+- Signed in-app updates that install themselves: Install verifies the release (minisign signature bound to the tag, SHA-256, no downgrades), replaces MAC48GX.app and offers Restart Now. Also Skip This Version, release notes in the dialog, and a startup check at most once a day. 1.1.0 was tagged but never published, so this is the first release with signed updates.
+- Fixed Cmd+V paste (stuck keys, wrong keys for 4–9 and minus) and added exponents, thousands commas and several numbers at once.
+- Fixed dropped repeated keys when the emulator falls behind (e.g. `1000000` entered as `100000`), and lost events when the key queue filled.
+- 162 automated tests.
 
 ### v1.0.2
 - Fixed mouse button clicks on Retina/HiDPI displays: SDL2 with `SDL_WINDOW_ALLOW_HIGHDPI` delivers mouse events in physical pixels while rendering uses logical coordinates — all clicks missed by 2×. Fixed with `SDL_RenderWindowToLogical`.

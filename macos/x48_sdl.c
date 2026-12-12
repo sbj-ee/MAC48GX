@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <time.h>
 
 #include "x48.h"
 #include "icon.h"
@@ -31,6 +32,7 @@
 #include "device.h"
 #include "constants.h"
 #include "romio.h"
+#include "x48_sdl.h"
 
 /* ------------------------------------------------------------------
  * Button table — same as original x48.c
@@ -278,48 +280,96 @@ int key_event(int b, int keypressed)
  *   100..148 = button release (button index = code - 100)
  * ------------------------------------------------------------------ */
 
-#define EVQ_SIZE 64
+/* One slot is always left empty so that head == tail means "empty" and
+ * (head + 1) % EVQ_SIZE == tail means "full": without that check a full
+ * queue wrapped around, looked empty, and every queued event was lost. */
+#define EVQ_SIZE 1024
 static unsigned int evq_buf[EVQ_SIZE];
 static int          evq_head = 0;   /* write index (SDL thread)    */
 static int          evq_tail = 0;   /* read  index (emulator thread) */
 static pthread_mutex_t evq_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-void sdl_push_event(unsigned int code)
+int sdl_push_event(unsigned int code)
 {
-    pthread_mutex_lock(&evq_mutex);
-    evq_buf[evq_head] = code;
-    evq_head = (evq_head + 1) % EVQ_SIZE;
-    pthread_mutex_unlock(&evq_mutex);
-}
-
-/* GetEvent — called from the emulator thread (emulate.c / actions.c).
- * Drains the event queue and calls key_event() for each entry so that
- * do_kbd_int() fires in the emulator's context — which is required
- * for the SHUTDN handler to notice the key and wake the CPU.
- */
-int GetEvent(void)
-{
-    int wake = 0;
+    int next, ok;
 
     pthread_mutex_lock(&evq_mutex);
-    while (evq_head != evq_tail) {
-        unsigned int code = evq_buf[evq_tail];
-        evq_tail = (evq_tail + 1) % EVQ_SIZE;
-
-        pthread_mutex_unlock(&evq_mutex);
-
-        if (code >= 100) {
-            key_event(code - 100, 0);   /* release */
-        } else if (code > 0) {
-            key_event(code - 1, 1);     /* press */
-            wake = 1;
-        }
-
-        pthread_mutex_lock(&evq_mutex);
+    next = (evq_head + 1) % EVQ_SIZE;
+    ok = (next != evq_tail);
+    if (ok) {
+        evq_buf[evq_head] = code;
+        evq_head = next;
     }
     pthread_mutex_unlock(&evq_mutex);
 
-    return wake;
+    if (!ok) {
+        static int warned = 0;
+        if (!warned) {
+            fprintf(stderr, "MAC48GX: key event queue full, dropping events\n");
+            warned = 1;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+/* Each key state (pressed or released) must last a few emulator timer
+ * ticks so the ROM's keyboard scan sees it. GetEvent() runs on the
+ * emulator thread about every 20 ms (SIGALRM), so counting its calls
+ * measures time the emulator actually ran: when the thread falls behind
+ * (a busy machine), events wait in the queue instead of being applied
+ * together. Applying a release and the next press of the same key in one
+ * go made the ROM miss both, and a digit was lost ("1000000" -> "100000"). */
+#define KEY_HOLD_TICKS   3    /* ticks between two applied events */
+#define TICK_MIN_MS     10    /* calls closer than this (wake-ups) don't count */
+
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* GetEvent — called from the emulator thread (emulate.c / actions.c).
+ * Applies at most one queued event per call, and only once KEY_HOLD_TICKS
+ * ticks have passed since the previous one, calling key_event() so that
+ * do_kbd_int() fires in the emulator's context — which is required for
+ * the SHUTDN handler to notice the key and wake the CPU.
+ */
+int GetEvent(void)
+{
+    static int  ticks_since_event = KEY_HOLD_TICKS;
+    static long last_tick_ms = 0;
+    unsigned int code;
+    long now = now_ms();
+
+    if (now - last_tick_ms >= TICK_MIN_MS) {
+        last_tick_ms = now;
+        if (ticks_since_event < KEY_HOLD_TICKS)
+            ticks_since_event++;
+    }
+    if (ticks_since_event < KEY_HOLD_TICKS)
+        return 0;
+
+    pthread_mutex_lock(&evq_mutex);
+    if (evq_head == evq_tail) {
+        pthread_mutex_unlock(&evq_mutex);
+        return 0;
+    }
+    code = evq_buf[evq_tail];
+    evq_tail = (evq_tail + 1) % EVQ_SIZE;
+    pthread_mutex_unlock(&evq_mutex);
+
+    ticks_since_event = 0;
+    if (code >= 100) {
+        key_event(code - 100, 0);   /* release */
+        return 0;
+    }
+    if (code > 0) {
+        key_event(code - 1, 1);     /* press */
+        return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------
@@ -374,4 +424,75 @@ void adjust_contrast(int contrast)
 void ShowConnections(char *wire, char *ir)
 {
     (void)wire; (void)ir;
+}
+
+/* ------------------------------------------------------------------
+ * Clipboard paste → button sequence
+ *
+ * Turns text such as "-1.6e-19" into the keys an HP-48 user would press:
+ * mantissa digits, NEG (if negative), EEX, exponent digits, NEG (if the
+ * exponent is negative). Whitespace-separated numbers are joined with SPC
+ * so they all land on the command line. Commas (thousands separators) and
+ * a leading '+' are ignored; a token with anything else in it is skipped.
+ * Returns the number of button indices written to out[].
+ * ------------------------------------------------------------------ */
+
+static int digit_button(char c)
+{
+    static const int map[10] = {
+        BUTTON_0, BUTTON_1, BUTTON_2, BUTTON_3, BUTTON_4,
+        BUTTON_5, BUTTON_6, BUTTON_7, BUTTON_8, BUTTON_9
+    };
+    return (c >= '0' && c <= '9') ? map[c - '0'] : -1;
+}
+
+static int is_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+int paste_text_to_buttons(const char *text, int *out, int max)
+{
+    int n = 0;
+    const char *p = text;
+
+    while (*p) {
+        int tok[256];
+        int t = 0, mant_neg = 0, exp_neg = 0, have_digit = 0, have_exp = 0;
+        int have_point = 0, ok = 1, i;
+
+        while (is_space(*p)) p++;
+        if (!*p) break;
+
+        if (*p == '-' || *p == '+') { mant_neg = (*p == '-'); p++; }
+        for (; *p && !is_space(*p); p++) {
+            int b = digit_button(*p);
+            if (t >= (int)(sizeof(tok) / sizeof(tok[0])) - 3) { ok = 0; continue; }
+            if (b >= 0) {
+                tok[t++] = b;
+                if (!have_exp) have_digit = 1;
+            } else if (*p == '.' && !have_point && !have_exp) {
+                tok[t++] = BUTTON_PERIOD;
+                have_point = 1;
+            } else if (*p == ',' && !have_exp) {
+                /* thousands separator */
+            } else if ((*p == 'e' || *p == 'E') && have_digit && !have_exp) {
+                if (mant_neg) tok[t++] = BUTTON_NEG;
+                tok[t++] = BUTTON_EEX;
+                have_exp = 1;
+                if (p[1] == '-' || p[1] == '+') { exp_neg = (p[1] == '-'); p++; }
+            } else {
+                ok = 0;
+            }
+        }
+        if (!ok || !have_digit) continue;
+        if (have_exp && tok[t - 1] == BUTTON_EEX) continue;  /* "1e" */
+        if (!have_exp && mant_neg) tok[t++] = BUTTON_NEG;
+        if (have_exp && exp_neg) tok[t++] = BUTTON_NEG;
+
+        if (n + (n > 0) + t > max) break;
+        if (n > 0) out[n++] = BUTTON_SPC;
+        for (i = 0; i < t; i++) out[n++] = tok[i];
+    }
+    return n;
 }

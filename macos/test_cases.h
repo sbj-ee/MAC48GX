@@ -25,7 +25,7 @@
 extern saturn_t saturn;
 extern int got_alarm;
 extern unsigned int opt_gx;
-extern void sdl_push_event(unsigned int code);
+#include "x48_sdl.h"
 extern void load_addr(word_20 *dat, long addr, int n);
 extern void decode_rpl_obj_2(word_20 addr, char *typ, char *dat);
 extern pthread_cond_t  uiConditionVariable;
@@ -1429,6 +1429,110 @@ static void test_mth_prob_menu(void)
 }
 
 /* --- Run all tests --- */
+/* Cmd+V paste: run clipboard text through the same mapping the GUI uses,
+ * press the resulting keys, then ENTER. */
+static int paste_and_enter(const char *text)
+{
+    int btns[256], n, i;
+    n = paste_text_to_buttons(text, btns, 256);
+    for (i = 0; i < n; i++)
+        press_key(btns[i]);
+    if (n > 0)
+        press_key(BTN_ENTER);
+    return n;
+}
+
+static void check_true(const char *test_name, int cond)
+{
+    tests_run++;
+    if (cond) { printf("  PASS: %s\n", test_name); tests_passed++; }
+    else      { printf("  FAIL: %s\n", test_name); tests_failed++; }
+}
+
+static void test_paste(void)
+{
+    printf("\n--- Clipboard paste (Cmd+V) ---\n");
+
+    paste_and_enter("1500");
+    check_result("paste 1500", "1500"); drop();
+
+    /* 4..6 and 7..9 sit in different keyboard rows from 1..3 */
+    paste_and_enter("4567");
+    check_result("paste 4567", "4567"); drop();
+
+    paste_and_enter("-7");
+    check_result("paste -7", "-7"); drop();
+
+    paste_and_enter("-1.6e-19");
+    check_result("paste -1.6e-19", "-1.6E-19"); drop();
+
+    paste_and_enter("2E3");
+    check_result("paste 2E3", "2000"); drop();
+
+    paste_and_enter("1,234.5");
+    check_result("paste 1,234.5", "1234.5"); drop();
+
+    paste_and_enter("  42\n");
+    check_result("paste with whitespace", "42"); drop();
+
+    paste_and_enter("3 8");
+    check_result("paste two numbers (level 1)", "8"); drop();
+    check_result("paste two numbers (level 2)", "3"); drop();
+
+    {
+        int btns[16];
+        check_true("paste ignores non-numbers",
+                   paste_text_to_buttons("abc 1e -", btns, 16) == 0);
+    }
+}
+
+/* Key events queued all at once, as happens when the emulator thread falls
+ * behind (a busy CI machine): every press and release of a repeated key
+ * must still register. Before GetEvent() paced events, it applied a
+ * release and the next press of the same key in one go, so the ROM never
+ * saw the key go up and digits were lost ("1000000" became "100000"). */
+static void type_burst(const char *digits)
+{
+    const char *p;
+    for (p = digits; *p; p++) {
+        int b = -1;
+        switch (*p) {
+        case '0': b = BTN_0; break;   case '1': b = BTN_1; break;
+        case '2': b = BTN_2; break;   case '3': b = BTN_3; break;
+        case '4': b = BTN_4; break;   case '5': b = BTN_5; break;
+        case '6': b = BTN_6; break;   case '7': b = BTN_7; break;
+        case '8': b = BTN_8; break;   case '9': b = BTN_9; break;
+        case '.': b = BTN_PERIOD; break;
+        }
+        if (b < 0) continue;
+        sdl_push_event(b + 1);
+        sdl_push_event(b + 100);
+    }
+    got_alarm = 1;
+    pthread_mutex_lock(&uiConditionMutex);
+    pthread_cond_signal(&uiConditionVariable);
+    pthread_mutex_unlock(&uiConditionMutex);
+    /* give the emulator time to work through the queue */
+    wait_computation(150 * (int)strlen(digits) + 500);
+}
+
+static void test_queued_keys(void)
+{
+    printf("\n--- Keys queued faster than the emulator reads them ---\n");
+
+    type_burst("1000000"); press_key(BTN_ENTER);
+    check_result("burst 1000000", "1000000"); drop();
+
+    type_burst(".000001"); press_key(BTN_ENTER);
+    check_result("burst .000001", ".000001"); drop();
+
+    type_burst("1111"); press_key(BTN_ENTER);
+    check_result("burst 1111", "1111"); drop();
+
+    type_burst("9876543210"); press_key(BTN_ENTER);
+    check_result("burst 9876543210", "9876543210"); drop();
+}
+
 static void run_all_tests(void)
 {
     tests_run = tests_passed = tests_failed = 0;
@@ -1464,6 +1568,8 @@ static void run_all_tests(void)
     test_eex_notation();             clear_stack();
     test_angle_modes();              clear_stack();
     test_mth_prob_menu();            clear_stack();
+    test_paste();                    clear_stack();
+    test_queued_keys();              clear_stack();
     test_edge_cases();
 
     printf("\n======================\n");
