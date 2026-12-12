@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2 — clearer key labels
 
 - **Clearer key labels.** The purple and teal shift labels above the keys
   now use a sans-serif font (Helvetica on macOS, Liberation Sans or DejaVu
