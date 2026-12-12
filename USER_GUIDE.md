@@ -131,7 +131,7 @@ When a cursor is displayed (editing the command line), the arrow and delete keys
 
 **Cmd+C** copies the value at stack level 1 (the bottom line of the stack display) to the system clipboard as plain text. You can paste it into any other application.
 
-**Cmd+V** types the clipboard contents into the calculator. It accepts digits, decimal points, and minus signs. Each character is simulated as a button press, so the number appears on the command line just as if you typed it.
+**Cmd+V** types the clipboard contents into the calculator, one key press at a time, so the number appears on the command line just as if you typed it (press ENTER to put it on the stack). It accepts numbers such as `42`, `-7`, `1,234.5` and `-1.6e-19`: the minus sign becomes **+/-** and `e`/`E` becomes **EEX**. Several numbers separated by spaces or new lines are entered together, separated by SPC. Anything that isn't a number is skipped. Long pastes take a moment, because each key is held briefly the way a real key press is.
 
 ## HP-48GX Basics
 
@@ -327,7 +327,7 @@ When running MAC48GX from the terminal:
 
 ```bash
 ./MAC48GX              # normal launch
-./MAC48GX --test       # run 148 automated tests (visual mode)
+./MAC48GX --test       # run 158 automated tests (visual mode)
 ./MAC48GX --test --delay 30  # tests with 30-second countdown
 ```
 

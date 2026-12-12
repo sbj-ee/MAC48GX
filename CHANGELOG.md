@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed Cmd+V paste.** Pasting digits 4–9 or a minus sign released the
+  wrong key, which left keys stuck down, and each key was pressed and
+  released too quickly for the calculator to notice. Paste now sends one key
+  at a time with the same hold and gap as a real press, enters the minus
+  sign as +/- after the mantissa or exponent, and understands `e`/`E`
+  (EEX), thousands commas, and several numbers at once.
+- **Fixed lost key events.** The key event queue (64 entries) overwrote
+  itself when full and then looked empty, dropping every queued press and
+  release. It now holds 1024 entries and refuses new events when full.
+- 10 new headless tests for paste (158 total).
+
 ## 1.1.0 — signed in-app updates (macOS)
 
 - **Check for Updates (Cmd+U) can now install.** When a newer GitHub release

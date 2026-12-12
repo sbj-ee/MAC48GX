@@ -314,7 +314,10 @@ extern uint8_t ann_boolean[6]; /* defined in lcd_mac.c */
 
 extern int button_pressed(int b);
 extern int button_released(int b);
-extern void sdl_push_event(unsigned int code);  /* defined in x48_sdl.c */
+#include "x48_sdl.h"
+
+#define PASTE_HOLD_MS 100   /* same timing as press_key() in test_cases.h */
+#define PASTE_GAP_MS   60
 
 /* Full button_t struct — must match the definition in x48_sdl.c exactly
  * so that array indexing works correctly. */
@@ -980,6 +983,12 @@ int main(int argc, char **argv)
     int pressed_btn = -1;
     int pending_release = 0;   /* release event queued but not yet sent */
     Uint32 release_after_ms = 0; /* send release no earlier than this tick */
+    /* Cmd+V paste: button presses fed to the emulator one at a time, each
+     * held PASTE_HOLD_MS then released, with PASTE_GAP_MS before the next.
+     * Back-to-back press/release events are dropped by the HP-48. */
+    static int paste_btns[1024];
+    int paste_len = 0, paste_pos = 0, paste_held = 0;
+    Uint32 paste_next_ms = 0;
     int test_mode = 0;
     static int test_delay = 0;
     char exe_dir[256];
@@ -1243,35 +1252,16 @@ int main(int argc, char **argv)
                     break;
                 }
 
-                /* Cmd+V = paste number from clipboard */
+                /* Cmd+V = paste numbers from clipboard (sent from the main
+                 * loop below, one key at a time) */
                 if (cmd && ev.key.keysym.sym == SDLK_v) {
                     char *clip = SDL_GetClipboardText();
-                    if (clip && clip[0]) {
-                        const char *p;
-                        for (p = clip; *p; p++) {
-                            switch (*p) {
-                            case '0': sdl_push_event(BTN_0+1); break;
-                            case '1': sdl_push_event(BTN_1+1); break;
-                            case '2': sdl_push_event(BTN_2+1); break;
-                            case '3': sdl_push_event(BTN_3+1); break;
-                            case '4': sdl_push_event(BTN_4+1); break;
-                            case '5': sdl_push_event(BTN_5+1); break;
-                            case '6': sdl_push_event(BTN_6+1); break;
-                            case '7': sdl_push_event(BTN_7+1); break;
-                            case '8': sdl_push_event(BTN_8+1); break;
-                            case '9': sdl_push_event(BTN_9+1); break;
-                            case '.': sdl_push_event(BTN_PERIOD+1); break;
-                            case '-': sdl_push_event(BTN_NEG+1); break;
-                            default: break;
-                            }
-                            /* Brief release after each */
-                            sdl_push_event(100 + ((*p >= '0' && *p <= '9') ?
-                                ((*p == '0') ? BTN_0 : BTN_1 + (*p - '1')) : BTN_PERIOD));
-                        }
-                        got_alarm = 1;
-                        pthread_mutex_lock(&uiConditionMutex);
-                        pthread_cond_signal(&uiConditionVariable);
-                        pthread_mutex_unlock(&uiConditionMutex);
+                    if (clip && clip[0] && paste_pos >= paste_len) {
+                        paste_len = paste_text_to_buttons(clip, paste_btns,
+                            (int)(sizeof(paste_btns) / sizeof(paste_btns[0])));
+                        paste_pos = 0;
+                        paste_held = 0;
+                        paste_next_ms = SDL_GetTicks();
                     }
                     SDL_free(clip);
                     break;
@@ -1449,6 +1439,25 @@ int main(int argc, char **argv)
             pthread_mutex_unlock(&uiConditionMutex);
             pressed_btn = -1;
             pending_release = 0;
+        }
+
+        /* Feed a pending paste: press, hold, release, gap, next key. */
+        if (paste_pos < paste_len && SDL_GetTicks() >= paste_next_ms) {
+            int b = paste_btns[paste_pos];
+            if (!paste_held) {
+                sdl_push_event(b + 1);
+                paste_held = 1;
+                paste_next_ms = SDL_GetTicks() + PASTE_HOLD_MS;
+            } else {
+                sdl_push_event(b + 100);
+                paste_held = 0;
+                paste_pos++;
+                paste_next_ms = SDL_GetTicks() + PASTE_GAP_MS;
+            }
+            got_alarm = 1;
+            pthread_mutex_lock(&uiConditionMutex);
+            pthread_cond_signal(&uiConditionVariable);
+            pthread_mutex_unlock(&uiConditionMutex);
         }
 
         /* Report finished update checks */

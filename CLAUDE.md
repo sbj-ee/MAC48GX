@@ -10,7 +10,7 @@ MAC48GX is a macOS calculator emulator based on droid48/x48. The Android JNI/UI 
 cd macos && make              # build binary (native arch)
 cd macos && make bundle       # create MAC48GX.app
 cd macos && make dmg          # create DMG installer
-cd macos && make test         # run 148 headless tests
+cd macos && make test         # run 158 headless tests
 ./macos/build/MAC48GX --test  # run tests with visible GUI
 ./macos/build/MAC48GX --test --delay 30  # with countdown
 ```
@@ -78,10 +78,11 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 
 - `macos/` — All Mac-specific code:
   - `main_sdl.c` — SDL2 main loop, rendering, audio, events, overlays, --test mode
-  - `x48_sdl.c` — button table, thread-safe event queue, `GetEvent()`, X11 stubs
+  - `x48_sdl.c` — button table, thread-safe event queue, `GetEvent()`, X11 stubs, clipboard paste parser
+  - `x48_sdl.h` — `sdl_push_event()` and `paste_text_to_buttons()` declarations
   - `lcd_mac.c` — LCD display buffer (lcd.c without JNI)
   - `test_harness.c` — headless test runner (no SDL2 dependency)
-  - `test_cases.h` — shared test functions (148 tests)
+  - `test_cases.h` — shared test functions (158 tests)
   - `Info.plist` — macOS app bundle metadata
   - `MAC48GX.icns` — app icon
   - `Makefile` — targets: `all`, `bundle`, `dmg`, `test`, `clean`, `run`
@@ -132,7 +133,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 - Tests send button presses via `sdl_push_event()`, read RPL stack via `decode_rpl_obj_2()`
 - Test state in `~/.droid48-test/` (separate from user state)
 
-### Coverage (148 tests)
+### Coverage (158 tests)
 - Arithmetic, decimals, negatives
 - Powers, roots, squaring, reciprocal
 - Trig (DEG), inverse trig, trig identities, roundtrips
@@ -142,6 +143,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 - Stack manipulation (SWAP, DROP, DUP, CLEAR)
 - EEX scientific notation
 - MTH PROB menu (COMB, PERM, factorial)
+- Clipboard paste (Cmd+V key mapping, signs, exponents, multiple numbers)
 - Shifted functions (LS+key, RS+key)
 - Edge cases
 

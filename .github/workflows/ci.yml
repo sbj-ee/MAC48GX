@@ -22,7 +22,7 @@ jobs:
         run: make
         env:
           CPATH: /opt/homebrew/include
-      - name: Headless tests (148)
+      - name: Headless tests (158)
         working-directory: macos
         run: make test || { echo "::warning::Headless tests failed once (known flaky dropped keypress); retrying"; rm -rf "$HOME/.droid48-test"; ./build/MAC48GX-test; }
         env:
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Headless tests (148)
+      - name: Headless tests (158)
         working-directory: macos
         run: make test CC=gcc || { echo "::warning::Headless tests failed once (known flaky dropped keypress); retrying"; rm -rf "$HOME/.droid48-test"; ./build/MAC48GX-test; }
         env:
