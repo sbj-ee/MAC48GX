@@ -139,6 +139,19 @@ open macos/build/MAC48GX.app    # run as native app (no terminal)
 
 On first launch, ROM and RAM files are copied to `~/.droid48/`.
 
+### macOS: first launch from the downloaded DMG
+
+macOS marks apps downloaded from the internet with a quarantine flag, and
+if Gatekeeper doesn't recognize the app it may refuse to open it. If that
+happens, remove the flag from the installed app:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MAC48GX.app
+```
+
+If MAC48GX.app isn't in `/Applications`, change the path to where you
+installed it.
+
 ## Testing
 
 ```bash
