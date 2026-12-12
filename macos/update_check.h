@@ -2,6 +2,8 @@
 #ifndef UPDATE_CHECK_H
 #define UPDATE_CHECK_H
 
+#include <stddef.h>
+
 enum {
     UPD_IDLE = 0,     /* nothing in flight / result consumed */
     UPD_RUNNING,      /* background fetch in progress */
@@ -17,18 +19,57 @@ void update_check_start(int silent);
  * Returns UPD_IDLE for silent checks that found nothing to report. */
 int update_check_poll(char *tag, int tag_len, char *url, int url_len);
 
-/* ---- Install (zwriter's flow): download SHA256SUMS + SHA256SUMS.minisig,
- * verify the minisign signature with the embedded key, download the .dmg,
- * check its SHA-256, then open it so MAC48GX.app can be dragged to
- * Applications. Call after update_check_poll() returned UPD_NEWER. */
+/* ---- Install (same flow as ztodo/zterminal): download SHA256SUMS +
+ * SHA256SUMS.minisig, verify the minisign signature with the embedded key
+ * and that its trusted comment names this release, download the .dmg and
+ * check its SHA-256. Then mount the .dmg and replace the running
+ * MAC48GX.app with its copy (INST_INSTALLED: offer a restart). When the app
+ * isn't running from a bundle, or the swap fails, the verified .dmg is
+ * opened for a drag-to-Applications install instead (INST_DONE).
+ * Call after update_check_poll() returned UPD_NEWER. */
 enum {
     INST_IDLE = 0,
     INST_RUNNING,
-    INST_DONE,        /* verified and opened; message has the path */
+    INST_DONE,        /* verified and opened for a manual install; message says so */
+    INST_INSTALLED,   /* verified and installed over the running app: offer a restart */
     INST_FAILED       /* message says why; nothing was opened */
 };
 void update_install_start(void);
 int update_install_poll(char *message, int message_len);
+
+/* Relaunch the bundle that INST_INSTALLED replaced (open -n). Call after
+ * the calculator state has been saved, just before exiting. */
+void update_relaunch(void);
+
+/* Release notes of the last UPD_NEWER result as plain text (Markdown
+ * heading and bold marks removed, cut at a line when too long); 0 if any. */
+int update_release_notes(char *out, int out_len);
+int update_notes_from_json(const char *json, char *out, int out_len);
+
+/* "Skip This Version": automatic checks stay quiet about this tag (a newer
+ * one is offered again); Cmd+U still offers it. ~/.droid48/update-skipped-version */
+void update_skip_version(const char *tag);
+int update_is_skipped(const char *tag);
+
+/* Automatic checks run at most once a day: due when the startup check is
+ * enabled and the last one (~/.droid48/update-last-check) is a day old. */
+#define UPDATE_CHECK_INTERVAL (24L * 60 * 60)
+int update_startup_check_due(long now);
+void update_record_check(long now);
+
+/* Release tags MAC48GX installs: v<digit>[A-Za-z0-9.-]*, at most 40 chars. */
+int update_tag_valid(const char *tag);
+
+/* The .app this process runs from (macOS), or -1 when not in a bundle. */
+int update_running_bundle(char *out, size_t out_len);
+
+/* Put a copy of src_app in place of bundle: copy to <bundle>.new, check it
+ * has Contents/MacOS/MAC48GX, move bundle to <bundle>.old, rename the new
+ * one in, delete the old one. On any failure the original bundle is left
+ * (or put back) in place. copy(src, dst) returns 0 on success. */
+typedef int (*update_copy_fn)(const char *src, const char *dst);
+int update_swap_bundle(const char *src_app, const char *bundle, update_copy_fn copy,
+                       char *err, int err_len);
 
 /* Run the verified download in the calling thread (the tests use this with
  * a fake fetcher). fetch(url, dest_path) returns 0 on success. dir must

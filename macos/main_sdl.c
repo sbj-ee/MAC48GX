@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/time.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <math.h>
 #include <pthread.h>
@@ -1149,12 +1150,13 @@ int main(int argc, char **argv)
     int show_about = 0;
 
     /* Quiet update check at launch: only speaks up if a newer release exists */
-    if (!test_mode && !getenv("MAC48GX_NO_UPDATE_CHECK") && update_check_at_startup_enabled())
+    if (!test_mode && !getenv("MAC48GX_NO_UPDATE_CHECK") && update_startup_check_due((long)time(NULL)))
         update_check_start(1);
 
     /* --- SDL event loop --- */
     SDL_Event ev;
     int running = 1;
+    int relaunch_after_exit = 0;   /* "Restart Now" after an installed update */
 
     /* Initial render */
     render(renderer, lcd_tex);
@@ -1289,7 +1291,7 @@ int main(int argc, char **argv)
                     int on = !update_check_at_startup_enabled();
                     update_set_check_at_startup(on);
                     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Check for Updates at Startup",
-                        on ? "MAC48GX will check for updates when it starts (at most once per launch)."
+                        on ? "MAC48GX will check for updates when it starts (at most once a day)."
                            : "MAC48GX won't check for updates when it starts. Press Cmd+U to check.",
                         window);
                     break;
@@ -1456,11 +1458,20 @@ int main(int argc, char **argv)
             char utag[64], uurl[512];
             int us = update_check_poll(utag, sizeof(utag), uurl, sizeof(uurl));
             if (us == UPD_NEWER) {
-                char msg[256];
-                snprintf(msg, sizeof(msg),
-                         "MAC48GX %s is available.\nYou have %s.", utag, APP_VERSION);
+                char notes[700], msg[1024];
+                if (update_release_notes(notes, sizeof(notes)) == 0)
+                    snprintf(msg, sizeof(msg),
+                             "MAC48GX %s is available. You have %s.\n\n%s\n\n"
+                             "Install downloads it, checks its signature and SHA-256, "
+                             "and replaces this copy of MAC48GX.", utag, APP_VERSION, notes);
+                else
+                    snprintf(msg, sizeof(msg),
+                             "MAC48GX %s is available. You have %s.\n\n"
+                             "Install downloads it, checks its signature and SHA-256, "
+                             "and replaces this copy of MAC48GX.", utag, APP_VERSION);
                 const SDL_MessageBoxButtonData btns[] = {
                     { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Later" },
+                    { 0, 3, "Skip This Version" },
                     { 0, 2, "Release Page" },
                     { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Install" },
                 };
@@ -1471,9 +1482,11 @@ int main(int argc, char **argv)
                 int choice = 0;
                 if (SDL_ShowMessageBox(&mb, &choice) == 0) {
                     if (choice == 1)
-                        update_install_start();   /* download, verify signature + SHA-256, open .dmg */
+                        update_install_start();   /* download, verify, replace MAC48GX.app */
                     else if (choice == 2)
                         SDL_OpenURL(uurl);
+                    else if (choice == 3)
+                        update_skip_version(utag);
                 }
             } else if (us == UPD_CURRENT) {
                 char msg[160];
@@ -1491,7 +1504,23 @@ int main(int argc, char **argv)
         {
             char imsg[1024];
             int is = update_install_poll(imsg, sizeof(imsg));
-            if (is == INST_DONE)
+            if (is == INST_INSTALLED) {
+                const SDL_MessageBoxButtonData rbtns[] = {
+                    { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Later" },
+                    { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Restart Now" },
+                };
+                const SDL_MessageBoxData rmb = {
+                    SDL_MESSAGEBOX_INFORMATION, window, "Update Installed", imsg,
+                    SDL_arraysize(rbtns), rbtns, NULL
+                };
+                int rchoice = 0;
+                if (SDL_ShowMessageBox(&rmb, &rchoice) == 0 && rchoice == 1) {
+                    /* Quit normally (state is saved below), then reopen. */
+                    relaunch_after_exit = 1;
+                    running = 0;
+                    exit_state = 0;
+                }
+            } else if (is == INST_DONE)
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Update Downloaded", imsg, window);
             else if (is == INST_FAILED)
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Update Not Installed", imsg, window);
@@ -1535,6 +1564,10 @@ int main(int argc, char **argv)
     if (font_title)  TTF_CloseFont(font_title);
     TTF_Quit();
     SDL_Quit();
+
+    /* After "Restart Now": the state is saved, so start the new version. */
+    if (relaunch_after_exit)
+        update_relaunch();
 
     return test_mode ? test_exit_code : 0;
 }

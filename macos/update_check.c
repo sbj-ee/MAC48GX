@@ -3,15 +3,26 @@
  * Uses the system curl (always present on macOS) via popen, so no new
  * library dependencies. Runs on a detached thread so the UI never blocks.
  */
+#ifndef __APPLE__
+#define _GNU_SOURCE   /* nftw() on glibc; macOS has it by default */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <limits.h>
 #include <pthread.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include "update_check.h"
 #include "update_verify.h"
 
@@ -83,6 +94,8 @@ static void *upd_thread(void *arg)
             }
             buf[len] = 0;
             if (json_string(buf, "tag_name", tag, sizeof(tag)) == 0) {
+                if (upd_silent)
+                    update_record_check((long)time(NULL));
                 if (json_string(buf, "html_url", url, sizeof(url)) != 0)
                     snprintf(url, sizeof(url), "https://github.com/sbj-ee/MAC48GX/releases/latest");
                 result = version_compare(tag, APP_VERSION) > 0 ? UPD_NEWER : UPD_CURRENT;
@@ -99,8 +112,11 @@ static void *upd_thread(void *arg)
         }
         pclose(f);
     }
+    int skipped = result == UPD_NEWER && update_is_skipped(tag);
     pthread_mutex_lock(&upd_lock);
-    if (upd_silent && result != UPD_NEWER) result = UPD_IDLE;
+    /* Automatic checks stay quiet unless there is something to offer; a
+     * skipped version is only offered again by a manual check (Cmd+U). */
+    if (upd_silent && (result != UPD_NEWER || skipped)) result = UPD_IDLE;
     snprintf(upd_tag, sizeof(upd_tag), "%s", tag);
     snprintf(upd_url, sizeof(upd_url), "%s", url);
     upd_state = result;
@@ -151,7 +167,8 @@ int update_check_poll(char *tag, int tag_len, char *url, int url_len)
 static int curl_fetch(const char *url, const char *dest)
 {
     if (!update_url_trusted(url)) return -1;
-    char *argv[] = { "/usr/bin/curl", "-fsSL", "--proto", "=https", "--max-time", "600",
+    char *argv[] = { "/usr/bin/curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                     "--max-redirs", "5", "--max-filesize", "536870912", "--max-time", "600",
                      "-A", "MAC48GX/" APP_VERSION, "-o", (char *)dest, (char *)url, NULL };
     pid_t pid;
     if (posix_spawn(&pid, argv[0], NULL, NULL, argv, environ) != 0) return -1;
@@ -173,12 +190,33 @@ static char *read_file(const char *path, size_t max, size_t *len)
     return b;
 }
 
+int update_tag_valid(const char *tag)
+{
+    size_t n = strlen(tag);
+    if (n < 2 || n > 40 || tag[0] != 'v' || !isdigit((unsigned char)tag[1])) return 0;
+    for (const char *p = tag; *p; p++)
+        if (!isalnum((unsigned char)*p) && *p != '.' && *p != '-') return 0;
+    return 1;
+}
+
 int update_download_verified(const char *json, const char *tag, const char *dir,
                              const char *pub, update_fetch_fn fetch,
                              char *out_path, int out_len, char *err, int err_len)
 {
     char dmg[128], url[512], sums_p[1024], sig_p[1024], dmg_p[1024], want[65], have[65];
+    char comment[256], expected[256];
     size_t sums_len = 0;
+
+    if (!update_tag_valid(tag)) {
+        snprintf(err, err_len, "The release tag \"%.40s\" isn't a version MAC48GX can install.", tag);
+        return -1;
+    }
+    /* Never install the running version or an older one, even if it is
+     * properly signed: an old signed release must not work as a downgrade. */
+    if (version_compare(tag, APP_VERSION) <= 0) {
+        snprintf(err, err_len, "%s is not newer than this MAC48GX (%s). Nothing was installed.", tag, APP_VERSION);
+        return -1;
+    }
     release_dmg_name(tag, dmg, sizeof(dmg));
     snprintf(sums_p, sizeof(sums_p), "%s/SHA256SUMS", dir);
     snprintf(sig_p, sizeof(sig_p), "%s/SHA256SUMS.minisig", dir);
@@ -195,10 +233,21 @@ int update_download_verified(const char *json, const char *tag, const char *dir,
     char *sums = read_file(sums_p, 1 << 20, &sums_len);
     char *sig = read_file(sig_p, 1 << 16, NULL);
     int ok = sums && sig && minisign_verify(pub, (unsigned char *)sums, sums_len, sig) == 0;
+    /* The signed comment names the release: a valid signature made for
+     * another tag is not accepted for this one. */
+    snprintf(expected, sizeof(expected), "MAC48GX %s SHA256SUMS", tag);
+    int same_tag = ok && minisign_trusted_comment(sig, comment, sizeof(comment)) == 0 &&
+                   strcmp(comment, expected) == 0;
     free(sig);
     if (!ok) {
         free(sums);
         snprintf(err, err_len, "The release's SHA256SUMS signature is not valid. Nothing was installed.");
+        return -1;
+    }
+    if (!same_tag) {
+        free(sums);
+        snprintf(err, err_len, "The release's SHA256SUMS was signed for a different release than %s. "
+                 "Nothing was installed.", tag);
         return -1;
     }
     int listed = checksum_for(sums, dmg, want) == 0;
@@ -221,10 +270,141 @@ int update_download_verified(const char *json, const char *tag, const char *dir,
     return 0;
 }
 
+/* ---------------- replacing the app bundle ---------------- */
+
+static int rm_entry(const char *path, const struct stat *sb, int flag, struct FTW *ftw)
+{
+    (void)sb; (void)ftw;
+    return flag == FTW_DP ? rmdir(path) : unlink(path);
+}
+
+static void remove_tree(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) == 0)
+        nftw(path, rm_entry, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+/* Run argv[0] with argv, output discarded; 0 if it exited with status 0. */
+static int run_quiet(char *const argv[])
+{
+    posix_spawn_file_actions_t fa;
+    pid_t pid;
+    int st = 0, ok;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    ok = posix_spawn(&pid, argv[0], &fa, NULL, argv, environ) == 0 && waitpid(pid, &st, 0) > 0 &&
+         WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    posix_spawn_file_actions_destroy(&fa);
+    return ok ? 0 : -1;
+}
+
+/* ditto keeps the bundle's symlinks, permissions and code signature. */
+static int ditto_copy(const char *src, const char *dst)
+{
+    char *argv[] = { "/usr/bin/ditto", (char *)src, (char *)dst, NULL };
+    return run_quiet(argv);
+}
+
+int update_running_bundle(char *out, size_t out_len)
+{
+#ifdef __APPLE__
+    char exe[PATH_MAX], real[PATH_MAX];
+    uint32_t n = sizeof(exe);
+    if (_NSGetExecutablePath(exe, &n) != 0 || !realpath(exe, real)) return -1;
+    /* .../MAC48GX.app/Contents/MacOS/MAC48GX */
+    for (int i = 0; i < 3; i++) {
+        char *slash = strrchr(real, '/');
+        if (!slash) return -1;
+        *slash = 0;
+    }
+    size_t l = strlen(real);
+    if (l < 5 || strcmp(real + l - 4, ".app") != 0 || l >= out_len) return -1;
+    memcpy(out, real, l + 1);
+    return 0;
+#else
+    (void)out; (void)out_len;
+    return -1;
+#endif
+}
+
+int update_swap_bundle(const char *src_app, const char *bundle, update_copy_fn copy,
+                       char *err, int err_len)
+{
+    char staged[PATH_MAX], old[PATH_MAX], exe[PATH_MAX];
+    snprintf(staged, sizeof(staged), "%s.new", bundle);
+    snprintf(old, sizeof(old), "%s.old", bundle);
+    snprintf(exe, sizeof(exe), "%s/Contents/MacOS/MAC48GX", staged);
+    remove_tree(staged);
+    remove_tree(old);
+
+    if (copy(src_app, staged) != 0) {
+        remove_tree(staged);
+        snprintf(err, err_len, "Couldn't copy the new MAC48GX.app next to %s.", bundle);
+        return -1;
+    }
+    if (access(exe, X_OK) != 0) {
+        remove_tree(staged);
+        snprintf(err, err_len, "The new MAC48GX.app is incomplete (no Contents/MacOS/MAC48GX).");
+        return -1;
+    }
+    if (rename(bundle, old) != 0) {
+        remove_tree(staged);
+        snprintf(err, err_len, "Couldn't move the old %s aside (no permission?).", bundle);
+        return -1;
+    }
+    if (rename(staged, bundle) != 0) {
+        rename(old, bundle);   /* put the old one back */
+        remove_tree(staged);
+        snprintf(err, err_len, "Couldn't put the new MAC48GX.app in place of %s.", bundle);
+        return -1;
+    }
+    remove_tree(old);
+    return 0;
+}
+
+/* Mount the verified .dmg read-only and swap its MAC48GX.app in for bundle. */
+static int install_from_dmg(const char *dmg, const char *bundle, const char *workdir,
+                            char *err, int err_len)
+{
+    char mnt[PATH_MAX], src[PATH_MAX];
+    struct stat st;
+    snprintf(mnt, sizeof(mnt), "%s/mnt", workdir);
+    snprintf(src, sizeof(src), "%s/MAC48GX.app", mnt);
+    if (mkdir(mnt, 0700) != 0) {
+        snprintf(err, err_len, "Couldn't create a folder to open the disk image in.");
+        return -1;
+    }
+    char *attach[] = { "/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen",
+                       "-mountpoint", mnt, (char *)dmg, NULL };
+    if (run_quiet(attach) != 0) {
+        snprintf(err, err_len, "Couldn't open the disk image.");
+        return -1;
+    }
+    int rc;
+    if (stat(src, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        snprintf(err, err_len, "The disk image has no MAC48GX.app.");
+        rc = -1;
+    } else {
+        rc = update_swap_bundle(src, bundle, ditto_copy, err, err_len);
+    }
+    char *detach[] = { "/usr/bin/hdiutil", "detach", mnt, "-quiet", NULL };
+    if (run_quiet(detach) != 0) {
+        char *force[] = { "/usr/bin/hdiutil", "detach", mnt, "-force", "-quiet", NULL };
+        run_quiet(force);
+    }
+    return rc;
+}
+
+/* ---------------- install thread ---------------- */
+
+static char inst_bundle[PATH_MAX];   /* the bundle that was replaced (for relaunch) */
+
 static void *inst_thread(void *arg)
 {
     (void)arg;
-    char *json, tag[64], dir[512], path[1024], err[512];
+    char *json, tag[64], dir[512], path[1024], err[512], bundle[PATH_MAX];
     pthread_mutex_lock(&upd_lock);
     json = upd_json ? strdup(upd_json) : NULL;
     snprintf(tag, sizeof(tag), "%s", upd_json_tag);
@@ -236,21 +416,32 @@ static void *inst_thread(void *arg)
     snprintf(dir, sizeof(dir), "%s/MAC48GX-update-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     if (json && mkdtemp(dir)) {
         if (update_download_verified(json, tag, dir, UPDATE_SIGNING_PUBLIC_KEY, curl_fetch,
-                                     path, sizeof(path), err, sizeof(err)) == 0) {
+                                     path, sizeof(path), err, sizeof(err)) != 0) {
+            snprintf(msg, sizeof(msg), "%s", err);
+            remove_tree(dir);
+        } else if (update_running_bundle(bundle, sizeof(bundle)) == 0 &&
+                   install_from_dmg(path, bundle, dir, err, sizeof(err)) == 0) {
+            state = INST_INSTALLED;
+            snprintf(msg, sizeof(msg), "MAC48GX %s is installed.\nRestart MAC48GX to start using it.", tag);
+            pthread_mutex_lock(&upd_lock);
+            snprintf(inst_bundle, sizeof(inst_bundle), "%s", bundle);
+            pthread_mutex_unlock(&upd_lock);
+            remove_tree(dir);
+        } else {
+            /* Not running from an app bundle, or the swap failed: fall back
+             * to the verified disk image for a drag-to-Applications install. */
+            char why[600] = "";
+            if (update_running_bundle(bundle, sizeof(bundle)) == 0)
+                snprintf(why, sizeof(why), "%s\n\n", err);
             char *argv[] = { "/usr/bin/open", path, NULL };
-            pid_t pid;
-            int st = 0;
-            if (posix_spawn(&pid, argv[0], NULL, NULL, argv, environ) == 0 && waitpid(pid, &st, 0) > 0 &&
-                WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+            if (run_quiet(argv) == 0) {
                 state = INST_DONE;
                 snprintf(msg, sizeof(msg),
-                         "MAC48GX %s was downloaded and verified, and the disk image is open.\n"
-                         "Drag MAC48GX.app to Applications, then quit and reopen MAC48GX.", tag);
+                         "%sMAC48GX %s was downloaded and verified, and the disk image is open.\n"
+                         "Drag MAC48GX.app to Applications, then quit and reopen MAC48GX.", why, tag);
             } else {
-                snprintf(msg, sizeof(msg), "The verified disk image is at\n%s\nOpen it from Finder.", path);
+                snprintf(msg, sizeof(msg), "%sThe verified disk image is at\n%s\nOpen it from Finder.", why, path);
             }
-        } else {
-            snprintf(msg, sizeof(msg), "%s", err);
         }
     }
     free(json);
@@ -259,6 +450,17 @@ static void *inst_thread(void *arg)
     snprintf(inst_msg, sizeof(inst_msg), "%s", msg);
     pthread_mutex_unlock(&upd_lock);
     return NULL;
+}
+
+void update_relaunch(void)
+{
+    char bundle[PATH_MAX];
+    pthread_mutex_lock(&upd_lock);
+    snprintf(bundle, sizeof(bundle), "%s", inst_bundle);
+    pthread_mutex_unlock(&upd_lock);
+    if (!bundle[0]) return;
+    char *argv[] = { "/usr/bin/open", "-n", bundle, NULL };
+    run_quiet(argv);
 }
 
 void update_install_start(void)
@@ -282,7 +484,7 @@ int update_install_poll(char *message, int message_len)
 {
     pthread_mutex_lock(&upd_lock);
     int s = inst_state;
-    if (s == INST_DONE || s == INST_FAILED) {
+    if (s == INST_DONE || s == INST_INSTALLED || s == INST_FAILED) {
         snprintf(message, message_len, "%s", inst_msg);
         inst_state = INST_IDLE;
     }
@@ -317,4 +519,143 @@ void update_set_check_at_startup(int on)
     if (!f) return;
     fputs(on ? "1\n" : "0\n", f);
     fclose(f);
+}
+
+/* ---------------- skipped version and once-a-day checks ---------------- */
+
+static void state_path(const char *name, char *out, size_t len)
+{
+    const char *home = getenv("HOME");
+    snprintf(out, len, "%s/.droid48/%s", home ? home : ".", name);
+}
+
+static void read_line(const char *name, char *out, size_t len)
+{
+    char p[1024];
+    state_path(name, p, sizeof(p));
+    out[0] = 0;
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    if (fgets(out, (int)len, f)) out[strcspn(out, "\r\n")] = 0;
+    fclose(f);
+}
+
+static void write_line(const char *name, const char *value)
+{
+    char p[1024];
+    state_path(name, p, sizeof(p));
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "%s\n", value);
+    fclose(f);
+}
+
+void update_skip_version(const char *tag)
+{
+    write_line("update-skipped-version", tag);
+}
+
+int update_is_skipped(const char *tag)
+{
+    char skipped[64];
+    read_line("update-skipped-version", skipped, sizeof(skipped));
+    return skipped[0] && strcmp(skipped, tag) == 0;
+}
+
+void update_record_check(long now)
+{
+    char v[32];
+    snprintf(v, sizeof(v), "%ld", now);
+    write_line("update-last-check", v);
+}
+
+int update_startup_check_due(long now)
+{
+    char v[32];
+    if (!update_check_at_startup_enabled()) return 0;
+    read_line("update-last-check", v, sizeof(v));
+    if (!v[0]) return 1;
+    long last = strtol(v, NULL, 10);
+    /* A clock that went backwards (last check "in the future") checks again. */
+    return now - last >= UPDATE_CHECK_INTERVAL || now < last;
+}
+
+/* ---------------- release notes ---------------- */
+
+/* Append the UTF-8 encoding of code point c (BMP only) to out. */
+static size_t put_utf8(char *out, size_t n, size_t cap, unsigned c)
+{
+    if (c < 0x80) { if (n + 1 < cap) out[n++] = (char)c; }
+    else if (c < 0x800) {
+        if (n + 2 < cap) { out[n++] = (char)(0xC0 | c >> 6); out[n++] = (char)(0x80 | (c & 0x3F)); }
+    } else if (n + 3 < cap) {
+        out[n++] = (char)(0xE0 | c >> 12);
+        out[n++] = (char)(0x80 | (c >> 6 & 0x3F));
+        out[n++] = (char)(0x80 | (c & 0x3F));
+    }
+    return n;
+}
+
+int update_notes_from_json(const char *json, char *out, int out_len)
+{
+    const char *p = strstr(json, "\"body\"");
+    size_t n = 0, cap = (size_t)out_len;
+    int line_start = 1;
+    out[0] = 0;
+    if (!p || out_len < 8) return -1;
+    p += 6;
+    while (*p == ' ' || *p == ':' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '"') return -1;   /* "body": null */
+    p++;
+    while (*p && *p != '"' && n + 4 < cap) {
+        unsigned c = (unsigned char)*p++;
+        if (c == '\\') {
+            char e = *p ? *p++ : 0;
+            switch (e) {
+            case 'n': c = '\n'; break;
+            case 't': c = ' '; break;
+            case 'r': continue;
+            case 'u': {
+                char hex[5] = {0};
+                for (int i = 0; i < 4 && isxdigit((unsigned char)*p); i++) hex[i] = *p++;
+                c = (unsigned)strtoul(hex, NULL, 16);
+                if (c >= 0xD800 && c <= 0xDFFF) c = '?';   /* no astral planes */
+                break;
+            }
+            default: c = (unsigned char)e; break;   /* \" \\ \/ */
+            }
+        }
+        /* Plain text for a message box: drop Markdown heading marks and bold. */
+        if (line_start && c == '#') {
+            while (*p == '#') p++;
+            if (*p == ' ') p++;
+            continue;
+        }
+        if (c == '*' && *p == '*') { p++; continue; }
+        if (c == 0) break;
+        n = put_utf8(out, n, cap, c);
+        line_start = c == '\n';
+    }
+    out[n] = 0;
+    if (*p && *p != '"') {
+        /* Out of room: end at the last whole line and say there is more. */
+        char *nl = strrchr(out, '\n');
+        if (nl && nl > out) n = (size_t)(nl - out);
+        while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == ' ')) n--;
+        if (n + 6 < cap) { memcpy(out + n, "\n\xe2\x80\xa6", 5); n += 4; }
+        out[n] = 0;
+        return 0;
+    }
+    /* trim trailing blank lines */
+    while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == ' ')) out[--n] = 0;
+    return n > 0 ? 0 : -1;
+}
+
+int update_release_notes(char *out, int out_len)
+{
+    int rc = -1;
+    pthread_mutex_lock(&upd_lock);
+    if (upd_json) rc = update_notes_from_json(upd_json, out, out_len);
+    pthread_mutex_unlock(&upd_lock);
+    return rc;
 }

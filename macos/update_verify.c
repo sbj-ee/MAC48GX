@@ -85,6 +85,15 @@ int minisign_verify(const char *pub_b64, const unsigned char *msg, size_t msg_le
     return crypto_ed25519_check(global, pk + 10, buf, 64 + tlen) == 0 ? 0 : -1;
 }
 
+int minisign_trusted_comment(const char *sig_text, char *out, size_t cap)
+{
+    char line[1024];
+    if (get_line(sig_text, 2, line, sizeof(line)) || strncmp(line, "trusted comment: ", 17)) return -1;
+    if (strlen(line + 17) >= cap) return -1;
+    strcpy(out, line + 17);
+    return 0;
+}
+
 /* ---- SHA-256 (FIPS 180-4) ---- */
 static const uint32_t K[64] = {
     0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
