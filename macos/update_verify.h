@@ -44,5 +44,10 @@ int release_asset_url(const char *json, const char *name, char *url, size_t url_
 
 /* The .dmg a release ships: MAC48GX-v<ver>.dmg (from git describe). */
 void release_dmg_name(const char *tag, char *out, size_t out_len);
+/* The Linux package a release ships: mac48gx_<ver>_<arch>.deb ("v" dropped,
+ * as `make deb` names it). */
+void release_deb_name(const char *tag, const char *arch, char *out, size_t out_len);
+/* The package for this platform: the .dmg on macOS, the .deb on Linux. */
+void release_package_name(const char *tag, char *out, size_t out_len);
 
 #endif

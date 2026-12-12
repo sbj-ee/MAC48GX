@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — Linux .deb
+
+- **Linux package.** `make deb` builds `mac48gx_<version>_<arch>.deb`:
+  the program, ROM, RAM and Asana-Math font in `/usr/lib/mac48gx/`, a
+  `/usr/bin/mac48gx` launcher, desktop entry and icon. Dependencies come
+  from `dpkg-shlibdeps`. Releases now ship the amd64 .deb (built on Ubuntu
+  24.04) next to the .dmg, and both are in the signed `SHA256SUMS`.
+- **Updates on Linux.** Install picks the platform's package: the .deb on
+  Linux, where it is verified (signature, tag, SHA-256, no downgrades)
+  and kept, and the dialog gives the `sudo apt install` command.
+- The math font is also found next to the executable, so the shift labels
+  keep their symbols when installed from the .deb.
+- Release workflow: the .dmg and .deb build in separate jobs; a third job
+  signs one `SHA256SUMS` for both and publishes. CI also builds the .deb.
+
 ## 1.2.0 — self-installing updates, paste and key fixes
 
 1.1.0 was tagged but never published (its release run failed on the

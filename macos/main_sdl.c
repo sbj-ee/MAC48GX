@@ -317,6 +317,14 @@ extern int button_pressed(int b);
 extern int button_released(int b);
 #include "x48_sdl.h"
 
+#ifdef __APPLE__
+#define INSTALL_HOW "Install downloads it, checks its signature and SHA-256, " \
+                    "and replaces this copy of MAC48GX."
+#else
+#define INSTALL_HOW "Install downloads the .deb, checks its signature and SHA-256, " \
+                    "and tells you the apt command to install it."
+#endif
+
 #define PASTE_HOLD_MS 100   /* same timing as press_key() in test_cases.h */
 #define PASTE_GAP_MS   60
 
@@ -1074,6 +1082,12 @@ int main(int argc, char **argv)
         /* Try Asana-Math for shift labels: bundle → local → assets */
         /* Asana-Math: has all HP-48 math symbols (∂ ∫ Σ π ∠ → ↵ ²) */
         font_shift  = TTF_OpenFont(fm_bundle, 16);
+        if (!font_shift) {
+            /* next to the executable: the Linux .deb's /usr/lib/mac48gx */
+            char fm_exe[300];
+            snprintf(fm_exe, sizeof(fm_exe), "%s/Asana-Math.ttf", exe_dir);
+            font_shift = TTF_OpenFont(fm_exe, 16);
+        }
         if (!font_shift) font_shift = TTF_OpenFont("Asana-Math.ttf", 16);
         if (!font_shift) font_shift = TTF_OpenFont(fm, 16);
         if (!font_shift) font_shift = TTF_OpenFont(fb, 16);
@@ -1494,13 +1508,11 @@ int main(int argc, char **argv)
                 if (update_release_notes(notes, sizeof(notes)) == 0)
                     snprintf(msg, sizeof(msg),
                              "MAC48GX %s is available. You have %s.\n\n%s\n\n"
-                             "Install downloads it, checks its signature and SHA-256, "
-                             "and replaces this copy of MAC48GX.", utag, APP_VERSION, notes);
+                             INSTALL_HOW, utag, APP_VERSION, notes);
                 else
                     snprintf(msg, sizeof(msg),
                              "MAC48GX %s is available. You have %s.\n\n"
-                             "Install downloads it, checks its signature and SHA-256, "
-                             "and replaces this copy of MAC48GX.", utag, APP_VERSION);
+                             INSTALL_HOW, utag, APP_VERSION);
                 const SDL_MessageBoxButtonData btns[] = {
                     { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Later" },
                     { 0, 3, "Skip This Version" },

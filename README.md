@@ -25,6 +25,7 @@ This port compiles the C emulator core natively for macOS and replaces the Andro
 
 - macOS (tested on macOS Sonoma)
 - Xcode Command Line Tools (`xcode-select --install`)
+- Or Linux (Debian/Ubuntu, see [Linux](#linux))
 
 ## Building
 
@@ -40,6 +41,31 @@ make bundle       # create MAC48GX.app
 make dmg          # create DMG installer
 make test         # run 162 headless tests
 ```
+
+### Linux
+
+Releases include `mac48gx_<version>_amd64.deb`, built on Ubuntu 24.04 (it
+needs glibc 2.38 or newer: Ubuntu/Pop!_OS 24.04+, Debian 13+). Install it
+with `sudo apt install ./mac48gx_<version>_amd64.deb`, then start
+**MAC48GX** from the applications menu or run `mac48gx`.
+
+To build the package yourself:
+
+```bash
+sudo apt install build-essential libsdl2-dev libsdl2-ttf-dev
+cd macos
+make              # build binary (build/MAC48GX)
+make test         # run 162 headless tests
+make deb          # create build/mac48gx_<version>_<arch>.deb
+```
+
+The package installs the program, ROM, RAM and math font in
+`/usr/lib/mac48gx/`, the `mac48gx` launcher in `/usr/bin/`, and a desktop
+entry and icon. Calculator state is kept in `~/.droid48/`, as on macOS.
+
+On Linux, **Install** in the update dialog downloads and verifies the new
+`.deb` (signature and SHA-256), then shows the `sudo apt install` command
+for it. It doesn't ask for root itself.
 
 ### Apple Silicon only (arm64)
 

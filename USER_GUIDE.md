@@ -10,6 +10,14 @@ MAC48GX is a macOS emulator for the Hewlett-Packard HP-48GX graphing calculator.
 2. Drag **MAC48GX.app** to your Applications folder
 3. Double-click to launch — macOS may ask you to approve the app in System Settings > Privacy & Security
 
+### On Linux (Debian, Ubuntu, Pop!_OS)
+
+1. Download `mac48gx_<version>_amd64.deb` from the release page
+2. Install it: `sudo apt install ./mac48gx_<version>_amd64.deb`
+3. Start **MAC48GX** from the applications menu, or run `mac48gx`
+
+The package needs Ubuntu 24.04 or newer (or Debian 13). Everything in this guide applies on Linux too; wherever it says **Cmd**, use the **Super** (Windows) key. To remove it: `sudo apt remove mac48gx` (your calculator state in `~/.droid48/` is kept).
+
 ### From source
 
 ```bash
@@ -326,6 +334,8 @@ When a newer version exists, a dialog shows its release notes with four choices:
 - refuses a version that isn't newer than the one running.
 
 If any check fails, nothing is installed and the download is deleted.
+
+**On Linux**, Install downloads the new `.deb` and runs the same checks, then shows the command to install it (`sudo apt install <path>`), because installing a package needs root. Restart MAC48GX afterwards.
 
 **If MAC48GX can't replace itself**, it opens the verified disk image instead, so you can drag MAC48GX.app to Applications by hand. This happens when the app isn't running from an app bundle, or when your account can't write to the folder the app is in.
 

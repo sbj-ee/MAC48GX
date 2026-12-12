@@ -43,3 +43,10 @@ jobs:
         run: make test CC=gcc
         env:
           MAC48GX_TEST_TIMING: '2'
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-ttf-dev
+      - name: Build .deb
+        working-directory: macos
+        run: |
+          make deb CC=gcc
+          dpkg-deb -I build/*.deb
