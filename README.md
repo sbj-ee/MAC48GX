@@ -139,6 +139,15 @@ open macos/build/MAC48GX.app    # run as native app (no terminal)
 
 On first launch, ROM and RAM files are copied to `~/.droid48/`.
 
+## Numeric Precision
+
+MAC48GX runs the original HP 48 ROM on an emulated Saturn CPU, so its arithmetic is exactly that of a real HP 48: 12 significant decimal digits. Round trips can therefore show an error in the last digits. For example, `45 LOG 10^x` gives `45.0000000005`, not `45`. LOG 45 has to be rounded to `1.65321251378`, and 10^x magnifies that tiny error. A real HP 48 gives the same result, so this is not an emulator bug.
+
+To hide these trailing digits:
+
+- **Display fewer digits.** Choose MODES → FMT → FIX, or type `4 FIX`. The full 12-digit value is still stored. The setting is saved with the calculator state when you quit normally.
+- **Round the value itself** with MTH → REAL → RND, e.g. `9 RND`.
+
 ## Testing
 
 ```bash
