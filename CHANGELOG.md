@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Clearer key labels.** The purple and teal shift labels above the keys
+  now use a sans-serif font (Helvetica on macOS, Liberation Sans or DejaVu
+  Sans on Linux), with symbols such as → ∂ ∫ Σ ⁿ√y still drawn in the
+  Asana-Math font. Labels that didn't fit used to be squashed to a smaller
+  size, and pairs like `→NUM UNDO` ran into their neighbours. Now every
+  label has the same size, chosen at startup as the largest at which all
+  of them fit, and each pair sits like on the calculator: left label at
+  the key's left edge, right label at its right edge.
+- The title above the display no longer repeats the version (it is in the
+  window title and the About screen, Cmd+I).
+
 ## 1.2.1 — Linux .deb
 
 - **Linux package.** `make deb` builds `mac48gx_<version>_<arch>.deb`:

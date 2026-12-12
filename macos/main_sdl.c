@@ -533,7 +533,8 @@ static int keysym_to_button(SDL_Keycode sym)
 static TTF_Font *font_btn      = NULL;  /* button face label (13pt)      */
 static TTF_Font *font_btn_lg   = NULL;  /* large number labels (16pt)    */
 static TTF_Font *font_btn_sm   = NULL;  /* small labels on menu/ENTER    */
-static TTF_Font *font_shift    = NULL;  /* shift/alpha labels (9pt)      */
+static TTF_Font *font_shift    = NULL;  /* math symbols in shift labels (Asana-Math) */
+static TTF_Font *font_label    = NULL;  /* shift labels: sans-serif, one size for all */
 static TTF_Font *font_title    = NULL;  /* title text (11pt bold)        */
 
 /* ------------------------------------------------------------------
@@ -726,6 +727,195 @@ static void draw_text_right(SDL_Renderer *renderer, TTF_Font *font,
 /* ------------------------------------------------------------------
  * Render — full HP-48GX calculator face
  * ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------
+ * Shift labels (the purple/teal text above the keys)
+ * ------------------------------------------------------------------ */
+
+#define LABEL_SIZE_MAX 16   /* the largest size tried for shift labels */
+#define LABEL_SIZE_MIN 11
+#define LABEL_GAP       6   /* between a left and a right label */
+#define LABEL_SQUEEZE 108   /* a label may be narrowed to 100/108 of its width
+                             * (invisible) before all labels go down a size */
+
+/* Decode one UTF-8 character at *p, advancing *p. */
+static Uint32 utf8_next(const char **p)
+{
+    const unsigned char *s = (const unsigned char *)*p;
+    Uint32 c;
+    int n;
+    if (*s < 0x80)                { c = *s;        n = 1; }
+    else if ((*s & 0xE0) == 0xC0) { c = *s & 0x1F; n = 2; }
+    else if ((*s & 0xF0) == 0xE0) { c = *s & 0x0F; n = 3; }
+    else                          { c = *s & 0x07; n = 4; }
+    for (int k = 1; k < n; k++) {
+        if ((s[k] & 0xC0) != 0x80) { n = k; break; }
+        c = (c << 6) | (s[k] & 0x3F);
+    }
+    *p += n;
+    return c;
+}
+
+/* Font for one character of a label: letters, digits and ASCII
+ * punctuation in the sans-serif font, symbols (→ ∂ ∫ Σ π ∠ ↵ ⁿ « ») in
+ * the math font, whose symbols are drawn at a readable size. */
+static TTF_Font *label_char_font(Uint32 c)
+{
+    if (c < 0x80 || !font_shift || !TTF_GlyphIsProvided32(font_shift, c))
+        return font_label ? font_label : font_shift;
+    return font_shift;
+}
+
+/* Split text into runs of characters that use the same font. Calls
+ * fn(run_font, run_text) for each run; returns the number of runs. */
+typedef void (*label_run_fn)(TTF_Font *font, const char *run, void *ctx);
+static int label_runs(const char *text, label_run_fn fn, void *ctx)
+{
+    char run[64];
+    int n = 0, len = 0;
+    TTF_Font *cur = NULL;
+    const char *p = text;
+    while (*p) {
+        const char *start = p;
+        TTF_Font *f = label_char_font(utf8_next(&p));
+        int clen = (int)(p - start);
+        if ((f != cur && len > 0) || len + clen >= (int)sizeof(run)) {
+            run[len] = 0;
+            fn(cur, run, ctx);
+            n++;
+            len = 0;
+        }
+        cur = f;
+        memcpy(run + len, start, clen);
+        len += clen;
+    }
+    if (len > 0) { run[len] = 0; fn(cur, run, ctx); n++; }
+    return n;
+}
+
+struct label_metrics { int w, ascent, below; };   /* below: baseline to bottom of line */
+
+static void measure_run(TTF_Font *font, const char *run, void *ctx)
+{
+    struct label_metrics *m = ctx;
+    int w = 0, h = 0;
+    if (!font) return;
+    TTF_SizeUTF8(font, run, &w, &h);
+    m->w += w;
+    if (TTF_FontAscent(font) > m->ascent) m->ascent = TTF_FontAscent(font);
+    /* the full line height, not just the descent: "_" sits below it */
+    if (h - TTF_FontAscent(font) > m->below) m->below = h - TTF_FontAscent(font);
+}
+
+static int label_width(const char *text)
+{
+    struct label_metrics m = { 0, 0, 0 };
+    if (text && text[0]) label_runs(text, measure_run, &m);
+    return m.w;
+}
+
+struct label_paint { SDL_Surface *dst; int x, baseline; SDL_Color color; };
+
+static void paint_run(TTF_Font *font, const char *run, void *ctx)
+{
+    struct label_paint *lp = ctx;
+    SDL_Surface *s;
+    if (!font || !(s = TTF_RenderUTF8_Blended(font, run, lp->color))) return;
+    SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE);
+    SDL_Rect r = { lp->x, lp->baseline - TTF_FontAscent(font), s->w, s->h };
+    SDL_BlitSurface(s, NULL, lp->dst, &r);
+    lp->x += s->w;
+    SDL_FreeSurface(s);
+}
+
+/* Draw a label with its left edge (align < 0), centre (0) or right edge
+ * (> 0) at x, runs of each font sharing one baseline. A label wider than
+ * max_w is narrowed, never shortened, so all labels keep the same size. */
+static void draw_label(SDL_Renderer *renderer, const char *text, SDL_Color color,
+                       int x, int cy, int align, int max_w)
+{
+    struct label_metrics m = { 0, 0, 0 };
+    if (!text || !text[0] || label_runs(text, measure_run, &m) == 0 || m.w <= 0) return;
+    int h = m.ascent + m.below;
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, m.w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!surf) return;
+    SDL_FillRect(surf, NULL, SDL_MapRGBA(surf->format, 0, 0, 0, 0));
+    struct label_paint lp = { surf, 0, m.ascent, color };
+    label_runs(text, paint_run, &lp);
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, surf);
+    SDL_FreeSurface(surf);
+    if (!tex) return;
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    int tw = m.w;
+    if (max_w > 0 && tw > max_w) tw = max_w;
+    SDL_Rect dst = { align < 0 ? x : align > 0 ? x - tw : x - tw / 2, cy - h / 2, tw, h };
+    SDL_RenderCopy(renderer, tex, NULL, &dst);
+    SDL_DestroyTexture(tex);
+}
+
+/* Room for a key's shift labels: the key plus the gaps to its neighbours. */
+static int label_region(int sw)
+{
+    return sw + (14 * SC_NUM) / SC_DEN - 4;
+}
+
+/* 1 if a key's labels fit its region at the current label size. */
+static int labels_fit(const char *ltxt, const char *rtxt, int sw)
+{
+    int wl = label_width(ltxt), wr = label_width(rtxt);
+    int room = label_region(sw) * LABEL_SQUEEZE / 100;
+    if (ltxt && rtxt) return wl + LABEL_GAP + wr <= room;
+    return (ltxt ? wl : wr) <= room;
+}
+
+/* Lay out a key's left- and right-shift labels like the calculator's
+ * faceplate: left label against the key's left edge, right label against
+ * its right edge. A pair wider than the key is centred over it and uses
+ * the gaps to the neighbouring keys; only past that is it narrowed. */
+static void draw_shift_labels(SDL_Renderer *renderer, const char *ltxt, const char *rtxt,
+                              int sx, int sw, int cy)
+{
+    int region = label_region(sw);
+    int cx = sx + sw / 2;
+    int wl = label_width(ltxt), wr = label_width(rtxt);
+
+    if (ltxt && rtxt) {
+        int total = wl + LABEL_GAP + wr;
+        if (total <= sw) {
+            draw_label(renderer, ltxt, clr_lshift, sx, cy, -1, 0);
+            draw_label(renderer, rtxt, clr_rshift, sx + sw, cy, 1, 0);
+            return;
+        }
+        int maxl = wl, maxr = wr;
+        if (total > region) {                       /* narrow both, in proportion */
+            maxl = (region - LABEL_GAP) * wl / (wl + wr);
+            maxr = region - LABEL_GAP - maxl;
+            total = region;
+        }
+        int x0 = cx - total / 2;
+        draw_label(renderer, ltxt, clr_lshift, x0, cy, -1, maxl);
+        draw_label(renderer, rtxt, clr_rshift, x0 + total, cy, 1, maxr);
+    } else if (ltxt) {
+        draw_label(renderer, ltxt, clr_lshift, cx, cy, 0, region);
+    } else if (rtxt) {
+        draw_label(renderer, rtxt, clr_rshift, cx, cy, 0, region);
+    }
+}
+
+/* 1 if every key's shift labels fit at the current label size. */
+static int all_labels_fit(void)
+{
+    for (int i = 0; i <= 48; i++) {
+        char lbuf[32], rbuf[32];
+        const char *l = is_printable_label(buttons[i].left)
+            ? trim_label(translate_hp48_label(buttons[i].left), lbuf, sizeof(lbuf)) : NULL;
+        const char *r = is_printable_label(buttons[i].right)
+            ? trim_label(translate_hp48_label(buttons[i].right), rbuf, sizeof(rbuf)) : NULL;
+        if ((l || r) && !labels_fit(l, r, btn_screen_w(buttons[i].w)))
+            return 0;
+    }
+    return 1;
+}
+
 static void render(SDL_Renderer *renderer, SDL_Texture *lcd_tex)
 {
     int i;
@@ -908,30 +1098,12 @@ static void render(SDL_Renderer *renderer, SDL_Texture *lcd_tex)
             char lbuf[32], rbuf[32];
             const char *ltxt = has_left  ? trim_label(translate_hp48_label(buttons[i].left),  lbuf, sizeof(lbuf)) : NULL;
             const char *rtxt = has_right ? trim_label(translate_hp48_label(buttons[i].right), rbuf, sizeof(rbuf)) : NULL;
-            /* Max label width: half the button width to avoid overlap */
-            if (has_left && has_right) {
-                /* Spread labels across full column width (button + gap).
-                 * Clip each label to its half to prevent overlap. */
-                int col = (50 * SC_NUM) / SC_DEN;
-                if (sw > col) col = sw;
-                int half = col / 2 - 2;
-                draw_text_centered(renderer, font_shift, ltxt,
-                                   clr_lshift, sx + col/4, ly, half);
-                draw_text_centered(renderer, font_shift, rtxt,
-                                   clr_rshift, sx + col*3/4, ly, half);
-            } else if (has_left) {
-                draw_text_centered(renderer, font_shift, ltxt,
-                                   clr_lshift, sx + sw/2, ly, sw + 10);
-            } else if (has_right) {
-                draw_text_centered(renderer, font_shift, rtxt,
-                                   clr_rshift, sx + sw/2, ly, sw + 10);
-            }
+            draw_shift_labels(renderer, ltxt, rtxt, sx, sw, ly);
         }
 
         /* ---- Sub label (below button, e.g. "CANCEL" under ON) ---- */
         if (buttons[i].sub && buttons[i].sub[0]) {
-            draw_text_centered(renderer, font_shift, buttons[i].sub, clr_white,
-                               sx + sw/2, sy + sh + 10, sw + 15);
+            draw_label(renderer, buttons[i].sub, clr_white, sx + sw/2, sy + sh + 10, 0, sw + 15);
         }
     }
 
@@ -940,9 +1112,8 @@ static void render(SDL_Renderer *renderer, SDL_Texture *lcd_tex)
 #ifndef APP_VERSION
 #define APP_VERSION "dev"
 #endif
-        char title_buf[64];
-        snprintf(title_buf, sizeof(title_buf), "MAC48GX %s", APP_VERSION);
-        draw_text_left(renderer, font_title, title_buf, clr_title,
+        /* The version is in the window title and the About screen (Cmd+I). */
+        draw_text_left(renderer, font_title, "MAC48GX", clr_title,
                        LCD_X, TITLE_H / 2, 0);
     }
 
@@ -1120,6 +1291,30 @@ int main(int argc, char **argv)
                 font_btn_sm = TTF_OpenFont(fn, 17);
                 if (!font_title) font_title = TTF_OpenFont(fn, 14);
                 if (!font_shift) font_shift = TTF_OpenFont(fn, 16);
+            }
+        }
+        {
+            /* Shift labels: a regular-weight sans-serif, like the faceplate,
+             * at the largest size where every key's labels fit side by side,
+             * so all of them share one size. */
+            static const char *label_fonts[] = {
+                "/System/Library/Fonts/Helvetica.ttc",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+                NULL
+            };
+            const char *lf = NULL;
+            for (int k = 0; label_fonts[k] && !lf; k++) {
+                TTF_Font *t = TTF_OpenFont(label_fonts[k], LABEL_SIZE_MAX);
+                if (t) { lf = label_fonts[k]; TTF_CloseFont(t); }
+            }
+            for (int size = LABEL_SIZE_MAX; lf && size >= LABEL_SIZE_MIN; size--) {
+                if (font_label) TTF_CloseFont(font_label);
+                font_label = TTF_OpenFont(lf, size);
+                if (!font_label) break;
+                if (all_labels_fit()) break;
             }
         }
         if (!font_btn)
@@ -1605,6 +1800,7 @@ int main(int argc, char **argv)
     if (font_btn_lg) TTF_CloseFont(font_btn_lg);
     if (font_btn_sm) TTF_CloseFont(font_btn_sm);
     if (font_shift)  TTF_CloseFont(font_shift);
+    if (font_label)  TTF_CloseFont(font_label);
     if (font_title)  TTF_CloseFont(font_title);
     TTF_Quit();
     SDL_Quit();
