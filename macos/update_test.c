@@ -194,6 +194,14 @@ int main(void)
     release_dmg_name("v1.1.0", url, sizeof(url));
     CHECK(strcmp(url, "MAC48GX-v1.1.0.dmg") == 0);
     CHECK(version_compare("v1.1.0", "v1.0.3") > 0);
+    release_deb_name("v1.2.1", "amd64", url, sizeof(url));
+    CHECK(strcmp(url, "mac48gx_1.2.1_amd64.deb") == 0);
+    release_package_name("v1.2.1", url, sizeof(url));
+#ifdef __APPLE__
+    CHECK(strcmp(url, "MAC48GX-v1.2.1.dmg") == 0);
+#else
+    CHECK(strncmp(url, "mac48gx_1.2.1_", 14) == 0 && strstr(url, ".deb") != NULL);
+#endif
 
     /* Whole download + verify flow against local files */
     crypto_ed25519_key_pair(sk, pk, (uint8_t[32]){42});
@@ -207,36 +215,36 @@ int main(void)
     char path[1024], err[512];
 
     setup_release("fake dmg bytes", "fake dmg bytes", 1);
-    CHECK(update_download_verified(JSON, "v9.0.0", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) == 0);
+    CHECK(update_download_verified(JSON, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) == 0);
     CHECK(access(path, F_OK) == 0);
     unlink(path);
 
     setup_release("tampered dmg", "fake dmg bytes", 1);
-    CHECK(update_download_verified(JSON, "v9.0.0", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(JSON, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
     CHECK(strstr(err, "does not match") != NULL);
     char left[1024];
     snprintf(left, sizeof(left), "%s/MAC48GX-v9.0.0.dmg", dl);
     CHECK(access(left, F_OK) != 0);   /* nothing left to open */
 
     setup_release("fake dmg bytes", "fake dmg bytes", 0);
-    CHECK(update_download_verified(JSON, "v9.0.0", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(JSON, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
     CHECK(strstr(err, "signature") != NULL);
 
     setup_release("fake dmg bytes", "fake dmg bytes", 1);
-    CHECK(update_download_verified(JSON, "v9.0.0", dl, UPDATE_SIGNING_PUBLIC_KEY, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(JSON, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, UPDATE_SIGNING_PUBLIC_KEY, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
 
     const char *unsigned_json = "{\"tag_name\":\"v9.0.0\",\"assets\":[{\"name\":\"MAC48GX-v9.0.0.dmg\",\"browser_download_url\":\"https://github.com/sbj-ee/MAC48GX/releases/download/v9.0.0/MAC48GX-v9.0.0.dmg\"}]}";
-    CHECK(update_download_verified(unsigned_json, "v9.0.0", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(unsigned_json, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
 
     /* The signature must name this release (release.yml signs with
      * -t "MAC48GX <tag> SHA256SUMS"): a valid signature for another tag fails. */
     sign_comment = "MAC48GX v8.0.0 SHA256SUMS";
     setup_release("fake dmg bytes", "fake dmg bytes", 1);
-    CHECK(update_download_verified(JSON, "v9.0.0", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(JSON, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
     CHECK(strstr(err, "different release") != NULL);
     sign_comment = "timestamp:0 file:SHA256SUMS hashed";   /* minisign's default */
     setup_release("fake dmg bytes", "fake dmg bytes", 1);
-    CHECK(update_download_verified(JSON, "v9.0.0", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(JSON, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
     sign_comment = "MAC48GX v9.0.0 SHA256SUMS";
     {
         char tc[256];
@@ -251,7 +259,7 @@ int main(void)
 
     /* No downgrades or reinstalls (APP_VERSION is "test" = 0.0.0 here), and
      * only tags that look like versions. */
-    CHECK(update_download_verified(JSON, "v0.0.0", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(JSON, "v0.0.0", "MAC48GX-v0.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
     CHECK(strstr(err, "not newer") != NULL);
     CHECK(update_tag_valid("v9.0.0"));
     CHECK(update_tag_valid("v1.2.0-rc.1"));
@@ -259,7 +267,7 @@ int main(void)
     CHECK(!update_tag_valid("v9.0.0/../x"));
     CHECK(!update_tag_valid("v9;rm"));
     CHECK(!update_tag_valid("v"));
-    CHECK(update_download_verified(JSON, "v9.0.0/../../x", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
+    CHECK(update_download_verified(JSON, "v9.0.0/../../x", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) != 0);
 
     /* Replacing the app bundle (the hdiutil/ditto parts run only on macOS;
      * the swap and rollback are tested here with cp -R). */

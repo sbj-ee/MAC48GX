@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MAC48GX
+GenericName=Calculator Emulator
+Comment=HP-48GX calculator emulator
+Exec=mac48gx
+Icon=mac48gx
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=calculator;HP;RPN;HP48;
+StartupWMClass=MAC48GX

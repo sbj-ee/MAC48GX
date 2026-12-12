@@ -71,11 +71,15 @@ typedef int (*update_copy_fn)(const char *src, const char *dst);
 int update_swap_bundle(const char *src_app, const char *bundle, update_copy_fn copy,
                        char *err, int err_len);
 
-/* Run the verified download in the calling thread (the tests use this with
+/* asset is the package file to fetch: release_package_name() (the .dmg on
+ * macOS, the .deb on Linux). On Linux the verified .deb is kept and the
+ * dialog gives the `sudo apt install` command (INST_DONE); installing it
+ * needs root, which the app doesn't ask for.
+ * Run the verified download in the calling thread (the tests use this with
  * a fake fetcher). fetch(url, dest_path) returns 0 on success. dir must
  * exist. On success *out_path is the verified .dmg. */
 typedef int (*update_fetch_fn)(const char *url, const char *dest_path);
-int update_download_verified(const char *release_json, const char *tag, const char *dir,
+int update_download_verified(const char *release_json, const char *tag, const char *asset, const char *dir,
                              const char *pubkey_b64, update_fetch_fn fetch,
                              char *out_path, int out_len, char *err, int err_len);
 

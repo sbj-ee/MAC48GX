@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher installed as /usr/bin/mac48gx by the .deb. MAC48GX finds its ROM,
+# RAM and fonts next to its executable (from argv[0]), so run it by full path.
+exec /usr/lib/mac48gx/MAC48GX "$@"

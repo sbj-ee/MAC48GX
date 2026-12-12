@@ -199,11 +199,11 @@ int update_tag_valid(const char *tag)
     return 1;
 }
 
-int update_download_verified(const char *json, const char *tag, const char *dir,
+int update_download_verified(const char *json, const char *tag, const char *asset, const char *dir,
                              const char *pub, update_fetch_fn fetch,
                              char *out_path, int out_len, char *err, int err_len)
 {
-    char dmg[128], url[512], sums_p[1024], sig_p[1024], dmg_p[1024], want[65], have[65];
+    char url[512], sums_p[1024], sig_p[1024], pkg_p[1024], want[65], have[65];
     char comment[256], expected[256];
     size_t sums_len = 0;
 
@@ -217,10 +217,13 @@ int update_download_verified(const char *json, const char *tag, const char *dir,
         snprintf(err, err_len, "%s is not newer than this MAC48GX (%s). Nothing was installed.", tag, APP_VERSION);
         return -1;
     }
-    release_dmg_name(tag, dmg, sizeof(dmg));
+    if (!asset[0] || strchr(asset, '/') || strstr(asset, "..")) {
+        snprintf(err, err_len, "No package to download for this platform.");
+        return -1;
+    }
     snprintf(sums_p, sizeof(sums_p), "%s/SHA256SUMS", dir);
     snprintf(sig_p, sizeof(sig_p), "%s/SHA256SUMS.minisig", dir);
-    snprintf(dmg_p, sizeof(dmg_p), "%s/%s", dir, dmg);
+    snprintf(pkg_p, sizeof(pkg_p), "%s/%s", dir, asset);
 
     if (release_asset_url(json, "SHA256SUMS", url, sizeof(url)) || fetch(url, sums_p)) {
         snprintf(err, err_len, "This release has no SHA256SUMS (it isn't signed), so it can't be installed from here.");
@@ -250,23 +253,23 @@ int update_download_verified(const char *json, const char *tag, const char *dir,
                  "Nothing was installed.", tag);
         return -1;
     }
-    int listed = checksum_for(sums, dmg, want) == 0;
+    int listed = checksum_for(sums, asset, want) == 0;
     free(sums);
     if (!listed) {
-        snprintf(err, err_len, "%s is not listed in the signed SHA256SUMS.", dmg);
+        snprintf(err, err_len, "%s is not listed in the signed SHA256SUMS.", asset);
         return -1;
     }
-    if (release_asset_url(json, dmg, url, sizeof(url)) || fetch(url, dmg_p)) {
-        unlink(dmg_p);
-        snprintf(err, err_len, "Couldn't download %s.", dmg);
+    if (release_asset_url(json, asset, url, sizeof(url)) || fetch(url, pkg_p)) {
+        unlink(pkg_p);
+        snprintf(err, err_len, "Couldn't download %s.", asset);
         return -1;
     }
-    if (sha256_file_hex(dmg_p, have) || strcmp(have, want) != 0) {
-        unlink(dmg_p);
-        snprintf(err, err_len, "%s does not match the signed SHA256SUMS. Nothing was installed.", dmg);
+    if (sha256_file_hex(pkg_p, have) || strcmp(have, want) != 0) {
+        unlink(pkg_p);
+        snprintf(err, err_len, "%s does not match the signed SHA256SUMS. Nothing was installed.", asset);
         return -1;
     }
-    snprintf(out_path, out_len, "%s", dmg_p);
+    snprintf(out_path, out_len, "%s", pkg_p);
     return 0;
 }
 
@@ -300,12 +303,15 @@ static int run_quiet(char *const argv[])
     return ok ? 0 : -1;
 }
 
+#ifdef __APPLE__
 /* ditto keeps the bundle's symlinks, permissions and code signature. */
 static int ditto_copy(const char *src, const char *dst)
 {
     char *argv[] = { "/usr/bin/ditto", (char *)src, (char *)dst, NULL };
     return run_quiet(argv);
 }
+
+#endif
 
 int update_running_bundle(char *out, size_t out_len)
 {
@@ -364,6 +370,7 @@ int update_swap_bundle(const char *src_app, const char *bundle, update_copy_fn c
     return 0;
 }
 
+#ifdef __APPLE__
 /* Mount the verified .dmg read-only and swap its MAC48GX.app in for bundle. */
 static int install_from_dmg(const char *dmg, const char *bundle, const char *workdir,
                             char *err, int err_len)
@@ -397,6 +404,8 @@ static int install_from_dmg(const char *dmg, const char *bundle, const char *wor
     return rc;
 }
 
+#endif
+
 /* ---------------- install thread ---------------- */
 
 static char inst_bundle[PATH_MAX];   /* the bundle that was replaced (for relaunch) */
@@ -404,23 +413,26 @@ static char inst_bundle[PATH_MAX];   /* the bundle that was replaced (for relaun
 static void *inst_thread(void *arg)
 {
     (void)arg;
-    char *json, tag[64], dir[512], path[1024], err[512], bundle[PATH_MAX];
+    char *json, tag[64], dir[512], path[1024], err[512], bundle[PATH_MAX], pkg[128];
     pthread_mutex_lock(&upd_lock);
     json = upd_json ? strdup(upd_json) : NULL;
     snprintf(tag, sizeof(tag), "%s", upd_json_tag);
     pthread_mutex_unlock(&upd_lock);
+    release_package_name(tag, pkg, sizeof(pkg));
 
     int state = INST_FAILED;
     char msg[1024] = "No release to install. Check for updates first.";
     const char *tmp = getenv("TMPDIR");
     snprintf(dir, sizeof(dir), "%s/MAC48GX-update-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     if (json && mkdtemp(dir)) {
-        if (update_download_verified(json, tag, dir, UPDATE_SIGNING_PUBLIC_KEY, curl_fetch,
+        if (update_download_verified(json, tag, pkg, dir, UPDATE_SIGNING_PUBLIC_KEY, curl_fetch,
                                      path, sizeof(path), err, sizeof(err)) != 0) {
             snprintf(msg, sizeof(msg), "%s", err);
             remove_tree(dir);
-        } else if (update_running_bundle(bundle, sizeof(bundle)) == 0 &&
-                   install_from_dmg(path, bundle, dir, err, sizeof(err)) == 0) {
+        }
+#ifdef __APPLE__
+        else if (update_running_bundle(bundle, sizeof(bundle)) == 0 &&
+                 install_from_dmg(path, bundle, dir, err, sizeof(err)) == 0) {
             state = INST_INSTALLED;
             snprintf(msg, sizeof(msg), "MAC48GX %s is installed.\nRestart MAC48GX to start using it.", tag);
             pthread_mutex_lock(&upd_lock);
@@ -443,6 +455,18 @@ static void *inst_thread(void *arg)
                 snprintf(msg, sizeof(msg), "%sThe verified disk image is at\n%s\nOpen it from Finder.", why, path);
             }
         }
+#else
+        else {
+            /* Linux: installing a .deb needs root. Keep the verified package
+             * (in a folder only this user can read) and say how to install it. */
+            (void)bundle;
+            state = INST_DONE;
+            snprintf(msg, sizeof(msg),
+                     "MAC48GX %s was downloaded and its signature and SHA-256 were verified:\n\n%s\n\n"
+                     "Install it from a terminal, then restart MAC48GX:\n\n  sudo apt install %s",
+                     tag, path, path);
+        }
+#endif
     }
     free(json);
     pthread_mutex_lock(&upd_lock);

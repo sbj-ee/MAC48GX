@@ -1,0 +1,17 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: MAC48GX
+Source: https://github.com/sbj-ee/MAC48GX
+
+Files: *
+Copyright: 1994-2005 Eddie C. Dost (x48)
+           Arnaud Brochard (droid48)
+           2026 MAC48GX contributors
+License: GPL-3+
+ The emulator core (x48) is GPL-2+; the droid48 port and the MAC48GX
+ front end are GPL-3. On Debian systems the full text of the GNU General
+ Public License version 3 is in /usr/share/common-licenses/GPL-3.
+
+Files: usr/lib/mac48gx/Asana-Math.ttf
+Copyright: Apostolos Syropoulos
+License: OFL-1.1
+ SIL Open Font License, version 1.1.

@@ -255,3 +255,19 @@ void release_dmg_name(const char *tag, char *out, size_t out_len)
 {
     snprintf(out, out_len, "MAC48GX-%s.dmg", tag);
 }
+
+void release_deb_name(const char *tag, const char *arch, char *out, size_t out_len)
+{
+    snprintf(out, out_len, "mac48gx_%s_%s.deb", tag[0] == 'v' ? tag + 1 : tag, arch);
+}
+
+void release_package_name(const char *tag, char *out, size_t out_len)
+{
+#if defined(__APPLE__)
+    release_dmg_name(tag, out, out_len);
+#elif defined(__aarch64__)
+    release_deb_name(tag, "arm64", out, out_len);
+#else
+    release_deb_name(tag, "amd64", out, out_len);
+#endif
+}

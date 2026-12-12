@@ -88,7 +88,7 @@ TEST_TARGET := $(BUILD)/MAC48GX-test
 APP_NAME   := MAC48GX.app
 APP_DIR    := $(BUILD)/$(APP_NAME)
 
-.PHONY: all clean run test bundle dmg
+.PHONY: all clean run test bundle dmg deb
 
 all: $(BUILD) $(TARGET)
 
@@ -172,6 +172,54 @@ dmg: bundle
 	@rm -rf "$(BUILD)/dmg-staging"
 	@echo "--- Built: $(BUILD)/$(DMG_NAME)"
 	@echo "    Size: $$(du -h "$(BUILD)/$(DMG_NAME)" | cut -f1)"
+
+# Linux .deb: /usr/lib/mac48gx/{MAC48GX,rom,ram,Asana-Math.ttf}, the
+# /usr/bin/mac48gx launcher, a desktop entry and icon. Dependencies come
+# from dpkg-shlibdeps. Package version = git tag without the "v".
+DEB_VERSION := $(patsubst v%,%,$(VERSION))
+DEB_VERSION := $(if $(filter dev,$(DEB_VERSION)),0.0.0~dev,$(DEB_VERSION))
+DEB_ARCH    := $(shell dpkg --print-architecture 2>/dev/null)
+DEB_NAME    := mac48gx_$(DEB_VERSION)_$(DEB_ARCH).deb
+DEB_ROOT    := $(BUILD)/deb-root
+
+deb: all
+	@echo "--- Creating $(DEB_NAME) ---"
+	@rm -rf "$(DEB_ROOT)" "$(BUILD)/deb-shlibs"
+	@install -d "$(DEB_ROOT)/DEBIAN" "$(DEB_ROOT)/usr/lib/mac48gx" "$(DEB_ROOT)/usr/bin" \
+	    "$(DEB_ROOT)/usr/share/applications" "$(DEB_ROOT)/usr/share/icons/hicolor/256x256/apps" \
+	    "$(DEB_ROOT)/usr/share/doc/mac48gx"
+	@install -m 0755 -s $(TARGET) "$(DEB_ROOT)/usr/lib/mac48gx/MAC48GX"
+	@install -m 0644 $(JNI)/rom $(JNI)/ram $(ASSETS)/Asana-Math.ttf "$(DEB_ROOT)/usr/lib/mac48gx/"
+	@test -f $(JNI)/hp48 && install -m 0644 $(JNI)/hp48 "$(DEB_ROOT)/usr/lib/mac48gx/" || true
+	@install -m 0755 linux/mac48gx "$(DEB_ROOT)/usr/bin/mac48gx"
+	@install -m 0644 linux/mac48gx.desktop "$(DEB_ROOT)/usr/share/applications/mac48gx.desktop"
+	@install -m 0644 linux/mac48gx.png "$(DEB_ROOT)/usr/share/icons/hicolor/256x256/apps/mac48gx.png"
+	@install -m 0644 linux/copyright "$(DEB_ROOT)/usr/share/doc/mac48gx/copyright"
+	@gzip -9n < ../CHANGELOG.md > "$(DEB_ROOT)/usr/share/doc/mac48gx/changelog.gz"
+	@chmod 0644 "$(DEB_ROOT)/usr/share/doc/mac48gx/changelog.gz"
+	@# dpkg-shlibdeps wants a debian/control to read; give it a minimal one.
+	@mkdir -p "$(BUILD)/deb-shlibs/debian"
+	@printf 'Source: mac48gx\n\nPackage: mac48gx\nArchitecture: any\n' > "$(BUILD)/deb-shlibs/debian/control"
+	@cd "$(BUILD)/deb-shlibs" && dpkg-shlibdeps -O "$(abspath $(DEB_ROOT))/usr/lib/mac48gx/MAC48GX" \
+	    | sed -n 's/^shlibs:Depends=//p' > deps
+	@{ echo "Package: mac48gx"; \
+	   echo "Version: $(DEB_VERSION)"; \
+	   echo "Architecture: $(DEB_ARCH)"; \
+	   echo "Maintainer: MAC48GX maintainers <noreply@github.com>"; \
+	   echo "Installed-Size: $$(du -sk "$(DEB_ROOT)/usr" | cut -f1)"; \
+	   echo "Depends: $$(cat "$(BUILD)/deb-shlibs/deps"), fonts-liberation | fonts-dejavu-core"; \
+	   echo "Section: math"; \
+	   echo "Priority: optional"; \
+	   echo "Homepage: https://github.com/sbj-ee/MAC48GX"; \
+	   echo "Description: HP-48GX calculator emulator"; \
+	   echo " MAC48GX runs the HP-48GX's Saturn CPU and ROM (from x48 and droid48)"; \
+	   echo " behind an SDL2 calculator face: mouse and keyboard input, sound,"; \
+	   echo " copy and paste. Calculator state is kept in ~/.droid48/."; \
+	 } > "$(DEB_ROOT)/DEBIAN/control"
+	@dpkg-deb --root-owner-group -Zxz --build "$(DEB_ROOT)" "$(BUILD)/$(DEB_NAME)" > /dev/null
+	@rm -rf "$(DEB_ROOT)" "$(BUILD)/deb-shlibs"
+	@echo "--- Built: $(BUILD)/$(DEB_NAME)"
+	@echo "    Install with: sudo apt install ./$(BUILD)/$(DEB_NAME)"
 
 clean:
 	rm -rf $(BUILD)

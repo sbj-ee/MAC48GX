@@ -10,12 +10,13 @@ MAC48GX is a macOS calculator emulator based on droid48/x48. The Android JNI/UI 
 cd macos && make              # build binary (native arch)
 cd macos && make bundle       # create MAC48GX.app
 cd macos && make dmg          # create DMG installer
+cd macos && make deb          # Linux: create build/mac48gx_<ver>_<arch>.deb
 cd macos && make test         # run 162 headless tests
 ./macos/build/MAC48GX --test  # run tests with visible GUI
 ./macos/build/MAC48GX --test --delay 30  # with countdown
 ```
 
-Native build requires: `brew install sdl2 sdl2_ttf`
+Native build requires: `brew install sdl2 sdl2_ttf` (macOS) or `sudo apt install libsdl2-dev libsdl2-ttf-dev` (Linux; `make deb` also needs `dpkg-dev`)
 
 ### Universal binary (x86_64 + arm64)
 
@@ -85,7 +86,8 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
   - `test_cases.h` — shared test functions (162 tests)
   - `Info.plist` — macOS app bundle metadata
   - `MAC48GX.icns` — app icon
-  - `Makefile` — targets: `all`, `bundle`, `dmg`, `test`, `clean`, `run`
+  - `linux/` — .deb files: `mac48gx` launcher, `.desktop` entry, icon (256px PNG from the .icns), `copyright`
+  - `Makefile` — targets: `all`, `bundle`, `dmg`, `deb`, `test`, `clean`, `run`
 - `app/src/main/jni/` — Emulator core (shared with Android). **Minimize changes** — use `#ifdef MAC_BUILD`.
 - `app/src/main/assets/Asana-Math.ttf` — Math font for overlay symbols
 - Data files: `~/.droid48/` at runtime; `app/src/main/jni/rom` and `ram` are source assets
