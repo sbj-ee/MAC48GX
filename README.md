@@ -19,7 +19,7 @@ This port compiles the C emulator core natively for macOS and replaces the Andro
 - Universal binary (x86_64 + arm64) — runs natively on Intel and Apple Silicon
 - Native `.app` bundle and DMG installer
 - Calculator state saved to `~/.droid48/` on quit
-- 148 automated tests with headless and visual modes
+- 162 automated tests with headless and visual modes
 
 ## Prerequisites
 
@@ -38,7 +38,7 @@ cd macos
 make              # build binary
 make bundle       # create MAC48GX.app
 make dmg          # create DMG installer
-make test         # run 148 headless tests
+make test         # run 162 headless tests
 ```
 
 ### Apple Silicon only (arm64)
@@ -121,7 +121,7 @@ make test                              # headless (CI)
 ./macos/build/MAC48GX --test --delay 30  # visual with countdown
 ```
 
-148 automated tests covering arithmetic, trig, inverse trig, hyperbolic (via menus), logarithms, exponentials, powers, roots, polar conversions, atan2, angle modes (DEG/RAD), EEX notation, stack manipulation (SWAP/DROP/DUP/CLEAR), probability (COMB/PERM/factorial via MTH menu), π constant, and edge cases.
+162 automated tests covering arithmetic, trig, inverse trig, hyperbolic (via menus), logarithms, exponentials, powers, roots, polar conversions, atan2, angle modes (DEG/RAD), EEX notation, stack manipulation (SWAP/DROP/DUP/CLEAR), probability (COMB/PERM/factorial via MTH menu), π constant, clipboard paste, and edge cases.
 
 See [MANUAL_TESTS.md](MANUAL_TESTS.md) for manual tests covering vectors, matrices, complex numbers, base modes, and display modes.
 
@@ -148,7 +148,7 @@ macos/
 ├── x48_sdl.c       Buttons, thread-safe event queue, GetEvent()
 ├── lcd_mac.c       LCD display buffer (lcd.c without JNI)
 ├── test_harness.c  Headless test runner (no SDL2)
-├── test_cases.h    Shared test functions (148 tests)
+├── test_cases.h    Shared test functions (162 tests)
 ├── Info.plist      macOS app bundle metadata
 ├── MAC48GX.icns    App icon
 ├── Makefile        Build: all, bundle, dmg, test, clean

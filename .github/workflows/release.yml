@@ -17,7 +17,7 @@ env:
 jobs:
   dmg:
     name: Universal .dmg
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,7 +37,7 @@ jobs:
 
       - name: Headless tests
         working-directory: macos
-        run: make test || { echo "::warning::Headless tests failed once (known flaky dropped keypress); retrying"; rm -rf "$HOME/.droid48-test"; ./build/MAC48GX-test; }
+        run: make test
         env:
           MAC48GX_TEST_TIMING: '2'
 

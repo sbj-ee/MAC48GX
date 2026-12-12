@@ -29,6 +29,10 @@ FRAMEWORK_DIRS ?=
 RPATH_FLAG     := $(if $(FRAMEWORK_DIRS),-rpath @executable_path/../Frameworks)
 
 LDFLAGS := $(ARCH) $(shell sdl2-config --libs) -lSDL2_ttf -lpthread $(RPATH_FLAG)
+# macOS has the math library in libSystem; Linux needs it named.
+ifeq ($(shell uname -s),Linux)
+LDFLAGS += -lm
+endif
 
 CORE_SRCS := \
     $(JNI)/actions.c \
