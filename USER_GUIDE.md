@@ -327,7 +327,7 @@ When running MAC48GX from the terminal:
 
 ```bash
 ./MAC48GX              # normal launch
-./MAC48GX --test       # run 158 automated tests (visual mode)
+./MAC48GX --test       # run 162 automated tests (visual mode)
 ./MAC48GX --test --delay 30  # tests with 30-second countdown
 ```
 

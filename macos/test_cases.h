@@ -1486,6 +1486,53 @@ static void test_paste(void)
     }
 }
 
+/* Key events queued all at once, as happens when the emulator thread falls
+ * behind (a busy CI machine): every press and release of a repeated key
+ * must still register. Before GetEvent() paced events, it applied a
+ * release and the next press of the same key in one go, so the ROM never
+ * saw the key go up and digits were lost ("1000000" became "100000"). */
+static void type_burst(const char *digits)
+{
+    const char *p;
+    for (p = digits; *p; p++) {
+        int b = -1;
+        switch (*p) {
+        case '0': b = BTN_0; break;   case '1': b = BTN_1; break;
+        case '2': b = BTN_2; break;   case '3': b = BTN_3; break;
+        case '4': b = BTN_4; break;   case '5': b = BTN_5; break;
+        case '6': b = BTN_6; break;   case '7': b = BTN_7; break;
+        case '8': b = BTN_8; break;   case '9': b = BTN_9; break;
+        case '.': b = BTN_PERIOD; break;
+        }
+        if (b < 0) continue;
+        sdl_push_event(b + 1);
+        sdl_push_event(b + 100);
+    }
+    got_alarm = 1;
+    pthread_mutex_lock(&uiConditionMutex);
+    pthread_cond_signal(&uiConditionVariable);
+    pthread_mutex_unlock(&uiConditionMutex);
+    /* give the emulator time to work through the queue */
+    wait_computation(150 * (int)strlen(digits) + 500);
+}
+
+static void test_queued_keys(void)
+{
+    printf("\n--- Keys queued faster than the emulator reads them ---\n");
+
+    type_burst("1000000"); press_key(BTN_ENTER);
+    check_result("burst 1000000", "1000000"); drop();
+
+    type_burst(".000001"); press_key(BTN_ENTER);
+    check_result("burst .000001", ".000001"); drop();
+
+    type_burst("1111"); press_key(BTN_ENTER);
+    check_result("burst 1111", "1111"); drop();
+
+    type_burst("9876543210"); press_key(BTN_ENTER);
+    check_result("burst 9876543210", "9876543210"); drop();
+}
+
 static void run_all_tests(void)
 {
     tests_run = tests_passed = tests_failed = 0;
@@ -1522,6 +1569,7 @@ static void run_all_tests(void)
     test_angle_modes();              clear_stack();
     test_mth_prob_menu();            clear_stack();
     test_paste();                    clear_stack();
+    test_queued_keys();              clear_stack();
     test_edge_cases();
 
     printf("\n======================\n");

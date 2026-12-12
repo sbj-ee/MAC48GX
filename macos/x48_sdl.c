@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <time.h>
 
 #include "x48.h"
 #include "icon.h"
@@ -312,34 +313,63 @@ int sdl_push_event(unsigned int code)
     return 0;
 }
 
+/* Each key state (pressed or released) must last a few emulator timer
+ * ticks so the ROM's keyboard scan sees it. GetEvent() runs on the
+ * emulator thread about every 20 ms (SIGALRM), so counting its calls
+ * measures time the emulator actually ran: when the thread falls behind
+ * (a busy machine), events wait in the queue instead of being applied
+ * together. Applying a release and the next press of the same key in one
+ * go made the ROM miss both, and a digit was lost ("1000000" -> "100000"). */
+#define KEY_HOLD_TICKS   3    /* ticks between two applied events */
+#define TICK_MIN_MS     10    /* calls closer than this (wake-ups) don't count */
+
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 /* GetEvent — called from the emulator thread (emulate.c / actions.c).
- * Drains the event queue and calls key_event() for each entry so that
- * do_kbd_int() fires in the emulator's context — which is required
- * for the SHUTDN handler to notice the key and wake the CPU.
+ * Applies at most one queued event per call, and only once KEY_HOLD_TICKS
+ * ticks have passed since the previous one, calling key_event() so that
+ * do_kbd_int() fires in the emulator's context — which is required for
+ * the SHUTDN handler to notice the key and wake the CPU.
  */
 int GetEvent(void)
 {
-    int wake = 0;
+    static int  ticks_since_event = KEY_HOLD_TICKS;
+    static long last_tick_ms = 0;
+    unsigned int code;
+    long now = now_ms();
+
+    if (now - last_tick_ms >= TICK_MIN_MS) {
+        last_tick_ms = now;
+        if (ticks_since_event < KEY_HOLD_TICKS)
+            ticks_since_event++;
+    }
+    if (ticks_since_event < KEY_HOLD_TICKS)
+        return 0;
 
     pthread_mutex_lock(&evq_mutex);
-    while (evq_head != evq_tail) {
-        unsigned int code = evq_buf[evq_tail];
-        evq_tail = (evq_tail + 1) % EVQ_SIZE;
-
+    if (evq_head == evq_tail) {
         pthread_mutex_unlock(&evq_mutex);
-
-        if (code >= 100) {
-            key_event(code - 100, 0);   /* release */
-        } else if (code > 0) {
-            key_event(code - 1, 1);     /* press */
-            wake = 1;
-        }
-
-        pthread_mutex_lock(&evq_mutex);
+        return 0;
     }
+    code = evq_buf[evq_tail];
+    evq_tail = (evq_tail + 1) % EVQ_SIZE;
     pthread_mutex_unlock(&evq_mutex);
 
-    return wake;
+    ticks_since_event = 0;
+    if (code >= 100) {
+        key_event(code - 100, 0);   /* release */
+        return 0;
+    }
+    if (code > 0) {
+        key_event(code - 1, 1);     /* press */
+        return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------

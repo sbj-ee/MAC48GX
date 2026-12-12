@@ -10,7 +10,7 @@ MAC48GX is a macOS calculator emulator based on droid48/x48. The Android JNI/UI 
 cd macos && make              # build binary (native arch)
 cd macos && make bundle       # create MAC48GX.app
 cd macos && make dmg          # create DMG installer
-cd macos && make test         # run 158 headless tests
+cd macos && make test         # run 162 headless tests
 ./macos/build/MAC48GX --test  # run tests with visible GUI
 ./macos/build/MAC48GX --test --delay 30  # with countdown
 ```
@@ -82,7 +82,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
   - `x48_sdl.h` — `sdl_push_event()` and `paste_text_to_buttons()` declarations
   - `lcd_mac.c` — LCD display buffer (lcd.c without JNI)
   - `test_harness.c` — headless test runner (no SDL2 dependency)
-  - `test_cases.h` — shared test functions (158 tests)
+  - `test_cases.h` — shared test functions (162 tests)
   - `Info.plist` — macOS app bundle metadata
   - `MAC48GX.icns` — app icon
   - `Makefile` — targets: `all`, `bundle`, `dmg`, `test`, `clean`, `run`
@@ -99,6 +99,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 
 ### Mouse input
 - **Always convert mouse event coordinates with `SDL_RenderWindowToLogical` before `hit_test`.** On Retina/HiDPI displays, SDL delivers events in physical pixels (2× window size) while `SDL_RenderSetLogicalSize` maps rendering to logical coordinates. Without conversion every click misses by 2×.
+- **`GetEvent()` applies one queued key event per call, at most one every `KEY_HOLD_TICKS` (3) emulator timer ticks** (`x48_sdl.c`). Ticks are counted on the emulator thread, so if it falls behind, events wait in the queue instead of being applied together. Don't go back to draining the whole queue: a release and the next press of the same key applied together are invisible to the ROM, and digits get lost (this was the "flaky dropped keypress" in CI).
 - **Mouse release is deferred ≥80ms after press** (`pending_release` / `release_after_ms` in `main()`). The HP-48 keyboard timer must fire at least once while the key bit is set; press+release sent back-to-back in the same SDL poll pass are too fast and the keypress is silently dropped.
 
 ### Display
@@ -133,7 +134,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 - Tests send button presses via `sdl_push_event()`, read RPL stack via `decode_rpl_obj_2()`
 - Test state in `~/.droid48-test/` (separate from user state)
 
-### Coverage (158 tests)
+### Coverage (162 tests)
 - Arithmetic, decimals, negatives
 - Powers, roots, squaring, reciprocal
 - Trig (DEG), inverse trig, trig identities, roundtrips
@@ -144,6 +145,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 - EEX scientific notation
 - MTH PROB menu (COMB, PERM, factorial)
 - Clipboard paste (Cmd+V key mapping, signs, exponents, multiple numbers)
+- Key events queued faster than the emulator reads them (repeated digits)
 - Shifted functions (LS+key, RS+key)
 - Edge cases
 
