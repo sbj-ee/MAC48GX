@@ -21,6 +21,12 @@
 int minisign_verify(const char *pub_b64, const unsigned char *msg, size_t msg_len,
                     const char *sig_text);
 
+/* Copy the trusted comment of a .minisig into out; 0 if present. Only
+ * meaningful after minisign_verify() accepted the same sig_text, which
+ * authenticates it. The release workflow signs with "MAC48GX <tag> SHA256SUMS"
+ * so a signature can't be replayed for a different release. */
+int minisign_trusted_comment(const char *sig_text, char *out, size_t cap);
+
 /* SHA-256 of a buffer / a file as 64 lower-case hex chars (+NUL). */
 void sha256_hex(const unsigned char *data, size_t len, char out[65]);
 int sha256_file_hex(const char *path, char out[65]);

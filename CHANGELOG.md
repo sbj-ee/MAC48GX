@@ -1,6 +1,35 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 — self-installing updates, paste and key fixes
+
+1.1.0 was tagged but never published (its release run failed on the
+dropped-key bug fixed below), so 1.2.0 is the first release with signed
+in-app updates.
+
+### Updates (same flow as ztodo/zterminal)
+
+- **Install replaces the app.** After the download is verified, MAC48GX
+  mounts the .dmg read-only and copies its MAC48GX.app over the running one,
+  then offers **Restart Now**. Restart Now saves the calculator state, quits
+  and reopens. The swap goes through `MAC48GX.app.new` and
+  `MAC48GX.app.old`, so a failure leaves the old app in place. If the app
+  isn't in a bundle or the folder isn't writable, the verified .dmg is
+  opened for a manual install as before.
+- **Signature bound to the release.** The minisign trusted comment must be
+  `MAC48GX <tag> SHA256SUMS`, which `release.yml` already writes, so a
+  valid signature from another release is refused.
+- **No downgrades.** A release that isn't newer than the running version
+  is refused even if it is signed. Release tags must look like
+  `v<number>...`.
+- **Skip This Version** in the update dialog: the startup check stays quiet
+  about that version (a newer one is offered again; Cmd+U still offers
+  it). Stored in `~/.droid48/update-skipped-version`.
+- **Startup check at most once a day** (`~/.droid48/update-last-check`).
+- **Release notes** are shown in the update dialog.
+- Downloads only follow https redirects and are capped at 512 MB.
+- Updater tests: 33 → 80.
+
+### Keyboard and paste
 
 - **Fixed Cmd+V paste.** Pasting digits 4–9 or a minus sign released the
   wrong key, which left keys stuck down, and each key was pressed and
@@ -11,20 +40,25 @@
 - **Fixed lost key events.** The key event queue (64 entries) overwrote
   itself when full and then looked empty, dropping every queued press and
   release. It now holds 1024 entries and refuses new events when full.
-- 10 new headless tests for paste (158 total).
 - **Fixed dropped repeated keys** (the "flaky" CI failure that also stopped
   the v1.1.0 release: `1E-6` entered as `1E-5`, `1000000` as `100000`).
   `GetEvent()` emptied the whole key event queue at once. When the emulator
   thread fell behind, a release and the next press of the same key were
   applied together, so the ROM never saw the key go up. It now applies one
   event at a time, each held for at least 3 emulator timer ticks (about
-  60 ms of emulator time). 4 new tests queue whole numbers at once
-  (162 total).
+  60 ms of emulator time).
+- 14 new headless tests for paste and queued keys (162 total).
+
+### Build and CI
+
 - Linux builds: button labels fall back to Liberation Sans or DejaVu Sans
   Bold when the macOS system fonts are missing (they rendered blank), and
   the Makefile links `-lm` on Linux.
+- CI and release builds move to the `macos-15` runner; GitHub no longer
+  accepts `macos-14`.
+- CI no longer retries failed headless tests.
 
-## 1.1.0 — signed in-app updates (macOS)
+## 1.1.0 — signed in-app updates (macOS) (tagged, not published)
 
 - **Check for Updates (Cmd+U) can now install.** When a newer GitHub release
   exists, the dialog offers **Install**, **Release Page** and **Later**.

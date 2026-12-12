@@ -303,6 +303,32 @@ Shows version, credits, and license information. Press `Escape` or click anywher
 
 The calculator's built-in speaker is emulated via SDL2 audio. Beep tones (square waves from 20 Hz to 20 kHz) play through your Mac's audio output at 44.1 kHz sample rate. You can control the beep setting from the calculator itself via MODES (Right-Shift + NXT). If audio hardware is unavailable, the emulator continues silently.
 
+## Updates
+
+MAC48GX can update itself from its GitHub releases.
+
+- **Cmd+U** checks now and always tells you the result.
+- **At startup** MAC48GX checks quietly, at most once a day, and only speaks up when a newer version exists. **Cmd+Shift+U** turns this on or off. Setting `MAC48GX_NO_UPDATE_CHECK=1` in the environment also turns it off.
+
+When a newer version exists, a dialog shows its release notes with four choices:
+
+| Button | What it does |
+|--------|--------------|
+| **Install** | Downloads the new version, checks it (see below), and replaces this copy of MAC48GX.app. Then offers **Restart Now**, which saves your calculator state, quits, and opens the new version. |
+| **Release Page** | Opens the release on GitHub. |
+| **Skip This Version** | The startup check stays quiet about this version. A newer one is offered again, and Cmd+U still offers this one. |
+| **Later** | Does nothing until the next check. |
+
+**What Install checks.** Every release ships a `SHA256SUMS` file signed with minisign. Before anything is installed, MAC48GX:
+- checks that signature against the release key built into the app;
+- checks that the signature was made for this release's version;
+- checks the downloaded disk image against its SHA-256 in that file;
+- refuses a version that isn't newer than the one running.
+
+If any check fails, nothing is installed and the download is deleted.
+
+**If MAC48GX can't replace itself**, it opens the verified disk image instead, so you can drag MAC48GX.app to Applications by hand. This happens when the app isn't running from an app bundle, or when your account can't write to the folder the app is in.
+
 ## Data Files
 
 All calculator state is stored in `~/.droid48/`:
@@ -314,6 +340,9 @@ All calculator state is stored in `~/.droid48/`:
 | `hp48` | Hardware configuration state |
 | `port1` | Port 1 card memory (optional) |
 | `port2` | Port 2 card memory (optional) |
+| `check-updates-at-startup` | `0` turns off the startup update check (Cmd+Shift+U) |
+| `update-last-check` | Time of the last startup check (they run at most once a day) |
+| `update-skipped-version` | The version you chose to skip, e.g. `v1.2.0` |
 
 State is saved when you quit (`Cmd+Q` or close the window) and restored on next launch.
 

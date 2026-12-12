@@ -14,7 +14,7 @@ This port compiles the C emulator core natively for macOS and replaces the Andro
 - Button press effect (physical 2px depression)
 - Copy/paste: Cmd+C copies stack to clipboard, Cmd+V pastes numbers
 - Keyboard shortcut overlay (Cmd+K) and About screen (Cmd+I)
-- Check for Updates (Cmd+U) against GitHub releases, plus a quiet check at launch that only speaks up when a newer version exists (set `MAC48GX_NO_UPDATE_CHECK=1` to disable)
+- Signed in-app updates: Check for Updates (Cmd+U), plus a quiet check at launch (at most once a day) that only speaks up when a newer version exists. Install verifies the release and replaces the app, then offers Restart Now. Set `MAC48GX_NO_UPDATE_CHECK=1` to disable the launch check.
 - HiDPI/Retina display support
 - Universal binary (x86_64 + arm64) — runs natively on Intel and Apple Silicon
 - Native `.app` bundle and DMG installer
@@ -193,7 +193,7 @@ app/src/main/assets/
 - **Denis Bernard** — droid48 contributor.
 
 ### MAC48GX — This macOS Port
-- SDL2-based display, input, audio. Native .app bundle. 148 automated tests.
+- SDL2-based display, input, audio. Native .app bundle. 162 automated tests.
 - All new code in `macos/` licensed under GPL-3.0.
 
 ### Other
@@ -202,6 +202,14 @@ app/src/main/assets/
 - **Asana-Math** — math symbol font from droid48 assets.
 
 ## Changelog
+
+Full details in [CHANGELOG.md](CHANGELOG.md).
+
+### v1.2.0
+- Signed in-app updates that install themselves: Install verifies the release (minisign signature bound to the tag, SHA-256, no downgrades), replaces MAC48GX.app and offers Restart Now. Also Skip This Version, release notes in the dialog, and a startup check at most once a day. 1.1.0 was tagged but never published, so this is the first release with signed updates.
+- Fixed Cmd+V paste (stuck keys, wrong keys for 4–9 and minus) and added exponents, thousands commas and several numbers at once.
+- Fixed dropped repeated keys when the emulator falls behind (e.g. `1000000` entered as `100000`), and lost events when the key queue filled.
+- 162 automated tests.
 
 ### v1.0.2
 - Fixed mouse button clicks on Retina/HiDPI displays: SDL2 with `SDL_WINDOW_ALLOW_HIGHDPI` delivers mouse events in physical pixels while rendering uses logical coordinates — all clicks missed by 2×. Fixed with `SDL_RenderWindowToLogical`.
@@ -222,7 +230,13 @@ See [COPYING](COPYING).
 
 ## Updates
 
-Cmd+U checks GitHub for a newer release. **Install** downloads the .dmg and
-only opens it after verifying the release's minisign-signed `SHA256SUMS`
-against the key built into the app. Cmd+Shift+U toggles the check at
-startup. See [CHANGELOG.md](CHANGELOG.md).
+Cmd+U checks GitHub for a newer release; a quiet check also runs at startup,
+at most once a day (Cmd+Shift+U turns it off). The dialog shows the release
+notes and offers **Install**, **Release Page**, **Skip This Version** and
+**Later**. **Install** downloads the .dmg and verifies the release's
+minisign-signed `SHA256SUMS` against the key built into the app. It also
+checks that the signature names this release, that the .dmg matches its
+SHA-256, and that the version is newer than the running one. It then
+replaces the running MAC48GX.app and offers **Restart Now**. If the app
+can't replace itself, it opens the verified .dmg instead. See
+[USER_GUIDE.md](USER_GUIDE.md#updates) and [CHANGELOG.md](CHANGELOG.md).
