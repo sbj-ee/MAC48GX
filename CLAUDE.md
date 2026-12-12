@@ -11,7 +11,8 @@ cd macos && make              # build binary (native arch)
 cd macos && make bundle       # create MAC48GX.app
 cd macos && make dmg          # create DMG installer
 cd macos && make deb          # Linux: create build/mac48gx_<ver>_<arch>.deb
-cd macos && make test         # run 162 headless tests
+cd macos && make test         # updater tests (82 checks), then 162 headless emulator tests
+cd macos && make test-update  # updater tests only (no SDL, no network)
 ./macos/build/MAC48GX --test  # run tests with visible GUI
 ./macos/build/MAC48GX --test --delay 30  # with countdown
 ```
@@ -82,6 +83,10 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
   - `x48_sdl.c` — button table, thread-safe event queue, `GetEvent()`, X11 stubs, clipboard paste parser
   - `x48_sdl.h` — `sdl_push_event()` and `paste_text_to_buttons()` declarations
   - `lcd_mac.c` — LCD display buffer (lcd.c without JNI)
+  - `update_check.c/.h` — in-app updater: GitHub release check, verified download, bundle swap / .deb hand-off, skip-version and once-a-day preferences
+  - `update_verify.c/.h` — minisign signature check, SHA-256, trusted-URL policy, release asset names; embeds the release public key
+  - `update_test.c` — updater tests (`make test-update`), fixtures in `tests/update/`
+  - `third_party/monocypher/` — vendored Monocypher 4.0.2 (Ed25519 + BLAKE2b) for minisign
   - `test_harness.c` — headless test runner (no SDL2 dependency)
   - `test_cases.h` — shared test functions (162 tests)
   - `Info.plist` — macOS app bundle metadata
@@ -113,9 +118,25 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 - SDL2 audio callback generates square wave from `device.speaker_counter`
 - `update_audio()` runs ~60x/sec in main thread, computes frequency
 
-### Overlays
+### Overlays and shortcuts
 - Cmd+K: keyboard help, Cmd+I: about — skip `render()` when active
 - Both draw on cleared screen with own `SDL_RenderPresent`
+- Cmd+C copy, Cmd+V paste (`paste_text_to_buttons()`), Cmd+Q quit
+- Cmd+U: check for updates; Cmd+Shift+U: toggle the check at startup
+
+### In-app updates
+- Same flow as ztodo/zterminal. The check runs on a background thread; the UI thread polls `update_check_poll()` / `update_install_poll()`. Never block the render loop on network or disk.
+- Install downloads `SHA256SUMS` + `SHA256SUMS.minisig`, verifies the signature against `UPDATE_SIGNING_PUBLIC_KEY` (`update_verify.h`), requires the trusted comment `MAC48GX <tag> SHA256SUMS`, then checks the package's SHA-256. Unsigned, mis-signed, mismatched or non-newer (downgrade) releases are refused and the download is deleted.
+- Only `https://github.com/sbj-ee/MAC48GX/releases/download/...` URLs are fetched (`update_url_trusted()`); tags must match `v<digit>…`, ≤40 chars.
+- macOS: mounts the .dmg and swaps the running `MAC48GX.app` via `.app.new` / `.app.old` (failure leaves the old app in place), then offers Restart Now (saves state, relaunches). Not in a bundle or not writable → opens the verified .dmg instead.
+- Linux: keeps the verified .deb and shows the `sudo apt install` command; the app never asks for root.
+- State files in `~/.droid48/`: `check-updates-at-startup`, `update-last-check` (startup check at most once a day), `update-skipped-version`.
+- Asset names are fixed: `MAC48GX-<tag>.dmg` and `mac48gx_<ver>_<arch>.deb`. Changing them in the Makefile or release workflow breaks updates for installed copies.
+
+### CI and releases
+- `ci.yml`: macOS (`macos-15`, Homebrew SDL2) build + `make test` + bundle; Linux headless tests and .deb build. Failed tests are not retried.
+- `release.yml` (on `v*` tag push): universal .dmg on `macos-15`, amd64 .deb on `ubuntu-24.04`, then one job writes `SHA256SUMS` for both, signs it with minisign (`MINISIGN_SECRET_KEY` / `MINISIGN_PASSWORD` secrets), verifies it against the key in `update_verify.h`, and publishes. The release fails if the secret is missing.
+- Version comes from `git describe --tags`; add a `CHANGELOG.md` entry with each release.
 
 ### Files that differ between Android and Mac
 | Android | Mac replacement | Purpose |
@@ -136,7 +157,10 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 - Tests send button presses via `sdl_push_event()`, read RPL stack via `decode_rpl_obj_2()`
 - Test state in `~/.droid48-test/` (separate from user state)
 
-### Coverage (162 tests)
+### Updater tests (82 checks, `update_test.c`)
+- minisign verification against real fixtures (prehashed and legacy), SHA-256, URL policy, release JSON parsing, the download → verify flow with a throwaway key and fake fetcher, bundle swap, version compare, preferences. No SDL, no network.
+
+### Coverage (162 emulator tests)
 - Arithmetic, decimals, negatives
 - Powers, roots, squaring, reciprocal
 - Trig (DEG), inverse trig, trig identities, roundtrips
