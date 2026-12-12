@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Linux .deb
+## 1.2.1 — Linux .deb
 
 - **Linux package.** `make deb` builds `mac48gx_<version>_<arch>.deb`:
   the program, ROM, RAM and Asana-Math font in `/usr/lib/mac48gx/`, a

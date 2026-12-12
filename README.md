@@ -231,6 +231,9 @@ app/src/main/assets/
 
 Full details in [CHANGELOG.md](CHANGELOG.md).
 
+### v1.2.1
+- Linux package: `mac48gx_<version>_amd64.deb` (Ubuntu/Pop!_OS 24.04+, Debian 13+), signed in `SHA256SUMS` with the .dmg. On Linux, Install in the update dialog verifies the new .deb and gives the `sudo apt install` command.
+
 ### v1.2.0
 - Signed in-app updates that install themselves: Install verifies the release (minisign signature bound to the tag, SHA-256, no downgrades), replaces MAC48GX.app and offers Restart Now. Also Skip This Version, release notes in the dialog, and a startup check at most once a day. 1.1.0 was tagged but never published, so this is the first release with signed updates.
 - Fixed Cmd+V paste (stuck keys, wrong keys for 4–9 and minus) and added exponents, thousands commas and several numbers at once.
