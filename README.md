@@ -231,6 +231,9 @@ app/src/main/assets/
 
 Full details in [CHANGELOG.md](CHANGELOG.md).
 
+### v1.2.2
+- Clearer key labels: one sans-serif size for all shift labels (symbols stay in the math font), laid out like the calculator's faceplate with no overlaps.
+
 ### v1.2.1
 - Linux package: `mac48gx_<version>_amd64.deb` (Ubuntu/Pop!_OS 24.04+, Debian 13+), signed in `SHA256SUMS` with the .dmg. On Linux, Install in the update dialog verifies the new .deb and gives the `sudo apt install` command.
 

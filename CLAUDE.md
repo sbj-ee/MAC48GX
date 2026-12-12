@@ -171,5 +171,7 @@ Edit `render()` in `main_sdl.c`. Colors, rounded rect radius, fonts.
 
 ### Fonts
 - Button text: Helvetica bold (22/30/17pt)
-- Shift labels: Asana-Math 16pt (has ∂ ∫ Σ π ∠ → ↵)
+- Shift labels: sans-serif regular (Helvetica / Liberation Sans / DejaVu Sans) for letters, Asana-Math 16pt for symbols (∂ ∫ Σ π ∠ → ↵ ⁿ), drawn in runs on one baseline (`draw_label()`)
+- Label size is chosen at startup: the largest (16 down to 11) at which every key's labels fit (`all_labels_fit()`); a label may be narrowed up to 8% (`LABEL_SQUEEZE`) but is never shrunk in height
+- Layout (`draw_shift_labels()`): left label at the key's left edge, right label at its right edge; a wider pair is centred and may use the gaps to the neighbouring keys
 - Title: HelveticaNeue bold 14pt
