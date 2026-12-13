@@ -139,6 +139,19 @@ open macos/build/MAC48GX.app    # run as native app (no terminal)
 
 On first launch, ROM and RAM files are copied to `~/.droid48/`.
 
+### macOS: first launch from the downloaded DMG
+
+macOS marks apps downloaded from the internet with a quarantine flag, and
+if Gatekeeper doesn't recognize the app it may refuse to open it. If that
+happens, remove the flag from the installed app:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MAC48GX.app
+```
+
+If MAC48GX.app isn't in `/Applications`, change the path to where you
+installed it.
+
 ## Numeric Precision
 
 MAC48GX runs the original HP 48 ROM on an emulated Saturn CPU, so its arithmetic is exactly that of a real HP 48: 12 significant decimal digits. Round trips can therefore show an error in the last digits. For example, `45 LOG 10^x` gives `45.0000000005`, not `45`. LOG 45 has to be rounded to `1.65321251378`, and 10^x magnifies that tiny error. A real HP 48 gives the same result, so this is not an emulator bug.
