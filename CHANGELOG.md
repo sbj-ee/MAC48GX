@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.3 — steady cursor blink
+
+- **The command-line cursor blinks at the calculator's pace.** While you
+  typed a number, the left-pointing cursor flickered about three times
+  too fast. The calculator's timer now wakes the emulated CPU 16 times a
+  second, as on the real hardware, instead of every 20 ms, so the cursor
+  blinks about once a second.
+- Right after a keypress the timer still runs at the old fast rate for
+  a quarter of a second, so typing the same digit quickly (`999`) still
+  registers every keypress.
+
 ## 1.2.2 — clearer key labels
 
 - **Clearer key labels.** The purple and teal shift labels above the keys

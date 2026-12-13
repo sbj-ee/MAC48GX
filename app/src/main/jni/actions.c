@@ -82,6 +82,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#ifdef MAC_BUILD
+#include <time.h>
+#endif
 
 #include "hp48.h"
 #include "hp48_emu.h"
@@ -590,6 +593,22 @@ get_identification()
   return 0;
 }
 
+#ifdef MAC_BUILD
+/* Count of 1/16 s ticks on the monotonic clock. Counting whole ticks of a
+ * fixed grid (not time since SHUTDN) keeps the average wake-up rate at
+ * 16 Hz although the 20 ms alarms only see each tick late. */
+static long t1_tick_now(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (long)ts.tv_sec * 16 + ts.tv_nsec / 62500000L;
+}
+
+/* After a key event, timer 1 fires on every alarm for this many ticks. */
+#define T1_FAST_TICKS 4         /* 250 ms */
+static long t1_fast_until = 0;
+#endif
+
 void
 #ifdef __FunctionProto__
 do_shutdown(void)
@@ -599,6 +618,18 @@ do_shutdown()
 {
   int wake, alarms;
   t1_t2_ticks ticks;
+#ifdef MAC_BUILD
+  /* Timer 1 counts down at 16 Hz from its value at SHUTDN and wakes the
+   * CPU when it wraps past 0. The original code below let it expire on
+   * every 20 ms alarm, so the ROM, which counts these wake-ups to blink
+   * the command-line cursor, blinked it about three times too fast.
+   * Time is taken from the monotonic clock: get_t1_t2()'s 16 Hz count
+   * jumps at every second boundary. */
+  long          t1_entry = t1_tick_now();
+  long          t1_left  = saturn.timer1 & 0x0f;
+  long          t1_elapsed;
+  int           t1_expired;
+#endif
   if (device.display_touched) {
     device.display_touched = 0;
     update_display();
@@ -644,14 +675,41 @@ do_shutdown()
       if (saturn.t2_ctrl & 0x01) {
         saturn.timer2 = ticks.t2_ticks;
       }
+#ifdef MAC_BUILD
+      t1_elapsed = t1_tick_now() - t1_entry;
+      saturn.timer1 = t1_left - t1_elapsed;
+      t1_expired = saturn.timer1 < 0;
+      while (t1_left - t1_elapsed < 0)
+        t1_left += 16;          /* wrapped: next expiry 16 ticks later */
+#else
       saturn.timer1 = set_t1 - ticks.t1_ticks;
+#endif
       set_t1 = ticks.t1_ticks;
 
       interrupt_called = 0;
+#ifdef MAC_BUILD
+      {
+        extern volatile unsigned long sdl_key_events_applied;
+        unsigned long applied = sdl_key_events_applied;
+        GetEvent();
+        if (interrupt_called)
+          wake = 1;
+        /* Around key activity, let timer 1 fire on every alarm as the
+         * original code always did. The ROM scans the keyboard in the
+         * timer 1 interrupt; at 16 Hz it could miss a quick release
+         * followed by a press of the same key, and a repeated digit was
+         * dropped. Idle, the 16 Hz rate above applies. */
+        if (applied != sdl_key_events_applied)
+          t1_fast_until = t1_tick_now() + T1_FAST_TICKS;
+        if (t1_tick_now() < t1_fast_until)
+          t1_expired = 1;
+      }
+#else
 	  if (GetEvent()) {
         if (interrupt_called)
           wake = 1;
       }
+#endif
 
       if (saturn.timer2 <= 0)
         {
@@ -667,7 +725,11 @@ do_shutdown()
             }
         }
 
+#ifdef MAC_BUILD
+      if (t1_expired)
+#else
       if (saturn.timer1 <= 0)
+#endif
         {
           saturn.timer1 &= 0x0f;
           if (saturn.t1_ctrl & 0x04)
