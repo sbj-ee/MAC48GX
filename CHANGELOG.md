@@ -7,8 +7,9 @@
   too fast. The calculator's timer now wakes the emulated CPU 16 times a
   second, as on the real hardware, instead of every 20 ms, so the cursor
   blinks about once a second.
-- Releasing a key now also wakes the emulated CPU, so typing the same
-  digit quickly (`999`) still registers every keypress.
+- Right after a keypress the timer still runs at the old fast rate for
+  a quarter of a second, so typing the same digit quickly (`999`) still
+  registers every keypress.
 
 ## 1.2.2 — clearer key labels
 

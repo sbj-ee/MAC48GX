@@ -603,6 +603,10 @@ static long t1_tick_now(void)
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (long)ts.tv_sec * 16 + ts.tv_nsec / 62500000L;
 }
+
+/* After a key event, timer 1 fires on every alarm for this many ticks. */
+#define T1_FAST_TICKS 4         /* 250 ms */
+static long t1_fast_until = 0;
 #endif
 
 void
@@ -688,8 +692,17 @@ do_shutdown()
         extern volatile unsigned long sdl_key_events_applied;
         unsigned long applied = sdl_key_events_applied;
         GetEvent();
-        if (interrupt_called || applied != sdl_key_events_applied)
+        if (interrupt_called)
           wake = 1;
+        /* Around key activity, let timer 1 fire on every alarm as the
+         * original code always did. The ROM scans the keyboard in the
+         * timer 1 interrupt; at 16 Hz it could miss a quick release
+         * followed by a press of the same key, and a repeated digit was
+         * dropped. Idle, the 16 Hz rate above applies. */
+        if (applied != sdl_key_events_applied)
+          t1_fast_until = t1_tick_now() + T1_FAST_TICKS;
+        if (t1_tick_now() < t1_fast_until)
+          t1_expired = 1;
       }
 #else
 	  if (GetEvent()) {

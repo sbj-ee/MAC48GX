@@ -102,7 +102,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 ### Idle timing (SHUTDN, timer 1)
 - **While idle, timer 1 must wake the CPU at 16 Hz, not on every 20 ms SIGALRM** (`do_shutdown()` in `actions.c`, `#ifdef MAC_BUILD`). The ROM blinks the command-line cursor by counting these wake-ups (~7 per toggle, ~430 ms). The original x48 code let timer 1 expire on every alarm, so the blink rate followed the alarm rate and was ~3× too fast.
 - Timer 1 counts down from its value at SHUTDN on a fixed 1/16 s grid of the monotonic clock (`t1_tick_now()`) and wakes only when it wraps past 0. Don't use `get_t1_t2().t1_ticks` for this: it jumps at every second boundary.
-- **An applied key event wakes the CPU** (`sdl_key_events_applied` in `x48_sdl.c`). A release raises no interrupt; with 16 Hz wake-ups a release and a quick press of the same key could go unseen and digits were dropped.
+- **For 250 ms after an applied key event, timer 1 fires on every alarm again** (`T1_FAST_TICKS`, counter `sdl_key_events_applied` in `x48_sdl.c`). The ROM scans the keyboard in the timer 1 interrupt; at 16 Hz it misses a quick release + press of the same key and repeated digits get dropped. One extra interrupt per key event was not enough (1 failure in 3 runs); the window passed 4/4.
 - To check the blink rate, hash the display memory (`read_nibble(display.disp_start + …)`) from a harness and log when the cursor rows (47–53) change. Dismiss the boot screen first, as `run_all_tests()` does.
 
 ### Mouse input

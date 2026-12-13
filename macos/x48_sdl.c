@@ -323,10 +323,10 @@ int sdl_push_event(unsigned int code)
 #define KEY_HOLD_TICKS   3    /* ticks between two applied events */
 #define TICK_MIN_MS     10    /* calls closer than this (wake-ups) don't count */
 
-/* Counts key events applied by GetEvent(). do_shutdown() (actions.c) wakes
- * the CPU when it changes: a release raises no interrupt, and with timer 1
- * waking the ROM only at 16 Hz a quick release + press of the same key
- * would otherwise go unseen. */
+/* Counts key events applied by GetEvent(). When it changes, do_shutdown()
+ * (actions.c) lets timer 1 fire on every alarm for a short while: the ROM
+ * scans the keyboard in that interrupt, and at the idle 16 Hz rate a quick
+ * release + press of the same key would go unseen. */
 volatile unsigned long sdl_key_events_applied = 0;
 
 static long now_ms(void)
