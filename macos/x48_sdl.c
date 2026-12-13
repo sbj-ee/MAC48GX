@@ -323,6 +323,12 @@ int sdl_push_event(unsigned int code)
 #define KEY_HOLD_TICKS   3    /* ticks between two applied events */
 #define TICK_MIN_MS     10    /* calls closer than this (wake-ups) don't count */
 
+/* Counts key events applied by GetEvent(). do_shutdown() (actions.c) wakes
+ * the CPU when it changes: a release raises no interrupt, and with timer 1
+ * waking the ROM only at 16 Hz a quick release + press of the same key
+ * would otherwise go unseen. */
+volatile unsigned long sdl_key_events_applied = 0;
+
 static long now_ms(void)
 {
     struct timespec ts;
@@ -361,6 +367,7 @@ int GetEvent(void)
     pthread_mutex_unlock(&evq_mutex);
 
     ticks_since_event = 0;
+    sdl_key_events_applied++;
     if (code >= 100) {
         key_event(code - 100, 0);   /* release */
         return 0;
