@@ -27,6 +27,9 @@ jobs:
         run: make test
         env:
           MAC48GX_TEST_TIMING: '2'
+      - name: macOS signing secret checks
+        run: bash tools/test-macos-sign.sh
+
       - name: App bundle
         working-directory: macos
         run: make bundle

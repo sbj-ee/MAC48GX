@@ -141,9 +141,18 @@ On first launch, ROM and RAM files are copied to `~/.droid48/`.
 
 ### macOS: first launch from the downloaded DMG
 
-macOS marks apps downloaded from the internet with a quarantine flag, and
-if Gatekeeper doesn't recognize the app it may refuse to open it. If that
-happens, remove the flag from the installed app:
+Download `MAC48GX-<version>.dmg` from the
+[GitHub releases](https://github.com/sbj-ee/MAC48GX/releases), open it, and
+drag `MAC48GX.app` to Applications. This DMG is universal and runs on both
+Apple Silicon and Intel Macs.
+
+Starting with version 1.2.4, the DMG and `MAC48GX.app` are signed with an Apple
+Developer ID certificate and notarized by Apple, so the app opens normally.
+
+Older releases (1.2.3 and earlier) are not notarized. macOS marks apps
+downloaded from the internet with a quarantine flag, and if Gatekeeper doesn't
+recognize the app it may refuse to open it. If that happens with one of those
+older versions, remove the flag from the installed app:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/MAC48GX.app
@@ -151,6 +160,64 @@ xattr -dr com.apple.quarantine /Applications/MAC48GX.app
 
 If MAC48GX.app isn't in `/Applications`, change the path to where you
 installed it.
+
+### Apple Developer ID signing (maintainers)
+
+Every release starting with `v1.2.4` requires all six secrets below. Before pushing the
+`v1.2.4` tag, add them under the repository's **Settings > Secrets and
+variables > Actions > Repository secrets**. They are repository secrets, not
+environment secrets. If any one is missing on a `v*` tag push (or a manual run
+of the release workflow on a tag), the workflow fails before publishing and
+prints a `::error::` naming the missing secrets. A signing, notarization,
+stapling, or Gatekeeper check failure also fails the release. Pull request
+dry runs and manual runs on a branch build the DMG without these secrets and
+do not publish it. Normal CI does not use these secrets either.
+
+| Secret | Format |
+| --- | --- |
+| `MACOS_CERT_P12_BASE64` | Base64 of a Developer ID Application certificate and its private key, exported as a `.p12` file |
+| `MACOS_CERT_PASSWORD` | The password chosen when exporting that `.p12` file |
+| `APPLE_TEAM_ID` | The 10-character Apple Developer Team ID |
+| `ASC_KEY_ID` | The App Store Connect API key ID |
+| `ASC_ISSUER_ID` | The App Store Connect issuer ID (a UUID) |
+| `ASC_KEY_P8_BASE64` | Base64 of the downloaded `AuthKey_XXXX.p8` file |
+
+To create them:
+
+1. In the Apple Developer account, create a **Developer ID Application**
+   certificate if you do not already have one, and install it in the login
+   keychain.
+2. In Keychain Access, open **login**, select **My Certificates**, expand the
+   Developer ID Application certificate so its private key is included, and
+   export it as a `.p12` file with a password. That password is
+   `MACOS_CERT_PASSWORD`.
+3. Encode the `.p12` file and copy the result:
+
+   ```sh
+   base64 -i cert.p12 | pbcopy
+   ```
+
+   Save it as `MACOS_CERT_P12_BASE64`.
+4. The Team ID is shown under Membership details in the Apple Developer
+   account. Save it as `APPLE_TEAM_ID`.
+5. In App Store Connect, open **Users and Access > Integrations > App Store
+   Connect API**, and create a key with the **Developer** role. Download the
+   `AuthKey_XXXX.p8` file. Apple lets you download it only once. The key ID is
+   `ASC_KEY_ID`, and the issuer ID on that page is `ASC_ISSUER_ID`.
+6. Encode the `.p8` file and save it as `ASC_KEY_P8_BASE64`:
+
+   ```sh
+   base64 -i AuthKey_XXXX.p8 | pbcopy
+   ```
+
+The workflow imports the certificate into a temporary keychain, signs the
+bundled SDL2 and SDL2_ttf frameworks and then the app inside-out with the
+hardened runtime and no additional entitlements, and submits the app and the
+DMG to Apple's notary service. It staples both tickets and checks the result
+with `codesign`, `stapler`, and `spctl` before publishing. It then deletes
+the temporary keychain and the decoded key files. The minisign signature on
+`SHA256SUMS` is unchanged, and the checksums are computed after stapling, so
+they match the published DMG.
 
 ## Numeric Precision
 
@@ -252,6 +319,9 @@ app/src/main/assets/
 ## Changelog
 
 Full details in [CHANGELOG.md](CHANGELOG.md).
+
+### v1.2.4
+- Universal macOS DMG signed with Apple Developer ID and notarized by Apple.
 
 ### v1.2.2
 - Clearer key labels: one sans-serif size for all shift labels (symbols stay in the math font), laid out like the calculator's faceplate with no overlaps.
