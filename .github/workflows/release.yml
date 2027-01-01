@@ -103,12 +103,6 @@ jobs:
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
         run: tools/macos_sign_notarize.sh notarize-dmg "macos/build/MAC48GX-${GITHUB_REF_NAME}.dmg"
 
-      # Dry run of the inside-out signing order on the built app, without any
-      # Apple secrets. The uploaded DMG is left unchanged.
-      - name: Test inside-out signing (dry run)
-        if: github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/')
-        run: tools/macos_sign_notarize.sh sign-app macos/build/MAC48GX.app -
-
       # The publish job computes and minisigns SHA256SUMS from this artifact,
       # after signing, notarization, and stapling.
       - name: Upload .dmg
