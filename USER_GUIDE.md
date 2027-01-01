@@ -8,7 +8,7 @@ MAC48GX is a macOS emulator for the Hewlett-Packard HP-48GX graphing calculator.
 
 1. Open the `MAC48GX-<version>.dmg` file
 2. Drag **MAC48GX.app** to your Applications folder
-3. Double-click to launch — macOS may ask you to approve the app in System Settings > Privacy & Security
+3. Double-click to launch. Starting with version 1.2.4, the DMG and app are signed with an Apple Developer ID certificate and notarized by Apple. Older releases are not notarized, and macOS may ask you to approve them in System Settings > Privacy & Security
 
 ### On Linux (Debian, Ubuntu, Pop!_OS)
 

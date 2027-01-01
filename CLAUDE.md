@@ -142,6 +142,7 @@ hdiutil detach /Volumes/SDL2 && hdiutil detach /Volumes/SDL2_ttf
 ### CI and releases
 - `ci.yml`: macOS (`macos-15`, Homebrew SDL2) build + `make test` + bundle; Linux headless tests and .deb build. Failed tests are not retried.
 - `release.yml` (on `v*` tag push): universal .dmg on `macos-15`, amd64 .deb on `ubuntu-24.04`, then one job writes `SHA256SUMS` for both, signs it with minisign (`MINISIGN_SECRET_KEY` / `MINISIGN_PASSWORD` secrets), verifies it against the key in `update_verify.h`, and publishes. The release fails if the secret is missing.
+- On a `v*` tag, `tools/macos_sign_notarize.sh` signs and notarizes the universal DMG with Apple Developer ID before upload. It requires the six Apple repository secrets listed in the README; without them the release fails. Pull request dry runs and manual runs on a branch skip this step.
 - Version comes from `git describe --tags`; add a `CHANGELOG.md` entry with each release.
 
 ### Files that differ between Android and Mac

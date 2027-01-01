@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.4 — 2026-12-31 — macOS Developer ID signing and notarization
+
+- **Signed and notarized macOS release.** The universal DMG (Apple Silicon
+  and Intel) and the app inside it, including the SDL2 and SDL2_ttf
+  frameworks, are signed with an Apple Developer ID certificate using the
+  hardened runtime, then notarized by Apple and stapled. The release fails
+  before publishing if any Apple signing secret is missing or a verification
+  check fails.
+- The minisign signature on `SHA256SUMS` and the in-app updater are unchanged.
+
 ## 1.2.3 — steady cursor blink
 
 - **The command-line cursor blinks at the calculator's pace.** While you
