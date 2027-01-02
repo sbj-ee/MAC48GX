@@ -227,28 +227,192 @@ int update_url_trusted(const char *url)
     return strstr(url, "..") == NULL;
 }
 
+/* ---- Minimal JSON scanner for GitHub's release response ---- */
+static const char *json_ws(const char *p)
+{
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return p;
+}
+
+/* Parse a JSON string starting at '"'. Writes decoded ASCII/UTF-8 into out
+ * (if out != NULL and cap > 0; sets *overflow = 1 if truncated). Returns the
+ * pointer after the closing '"', or NULL on malformed input. */
+static const char *json_read_str(const char *p, char *out, size_t cap, int *overflow)
+{
+    if (*p != '"') return NULL;
+    p++;
+    size_t n = 0;
+    if (overflow) *overflow = 0;
+    while (*p && *p != '"') {
+        char c = *p++;
+        if (c == '\\') {
+            if (!*p) return NULL;
+            char e = *p++;
+            switch (e) {
+            case '"':  c = '"';  break;
+            case '\\': c = '\\'; break;
+            case '/':  c = '/';  break;
+            case 'b':  c = '\b'; break;
+            case 'f':  c = '\f'; break;
+            case 'n':  c = '\n'; break;
+            case 'r':  c = '\r'; break;
+            case 't':  c = '\t'; break;
+            case 'u':
+                /* Skip 4 hex digits; not needed for asset names or URLs. */
+                for (int i = 0; i < 4; i++) {
+                    if (!*p) return NULL;
+                    p++;
+                }
+                c = '?';
+                break;
+            default:
+                return NULL;
+            }
+        }
+        if (out && cap > 0) {
+            if (n + 1 < cap) out[n++] = c;
+            else if (overflow) *overflow = 1;
+        }
+    }
+    if (*p != '"') return NULL;
+    if (out && cap > 0) out[n] = 0;
+    return p + 1;
+}
+
+static const char *json_skip_value(const char *p, int depth)
+{
+    if (depth > 64) return NULL;
+    p = json_ws(p);
+    if (*p == '"') return json_read_str(p, NULL, 0, NULL);
+    if (*p == '{') {
+        p = json_ws(p + 1);
+        if (*p == '}') return p + 1;
+        while (*p) {
+            p = json_read_str(p, NULL, 0, NULL);
+            if (!p) return NULL;
+            p = json_ws(p);
+            if (*p != ':') return NULL;
+            p = json_skip_value(p + 1, depth + 1);
+            if (!p) return NULL;
+            p = json_ws(p);
+            if (*p == '}') return p + 1;
+            if (*p != ',') return NULL;
+            p = json_ws(p + 1);
+        }
+        return NULL;
+    }
+    if (*p == '[') {
+        p = json_ws(p + 1);
+        if (*p == ']') return p + 1;
+        while (*p) {
+            p = json_skip_value(p, depth + 1);
+            if (!p) return NULL;
+            p = json_ws(p);
+            if (*p == ']') return p + 1;
+            if (*p != ',') return NULL;
+            p = json_ws(p + 1);
+        }
+        return NULL;
+    }
+    /* number, true, false, null */
+    const char *start = p;
+    while (*p && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+        p++;
+    return p > start ? p : NULL;
+}
+
+/* Scan one asset object { ... } inside "assets": [...] for direct "name" and
+ * "browser_download_url" string properties, skipping nested objects such as
+ * "uploader" (whose strings can contain '{' and '}' URI templates). */
+static const char *scan_asset_object(const char *p, const char *want_name,
+                                     char *url, size_t url_len, int *matched)
+{
+    char key[64], asset_name[256] = "", asset_url[512] = "";
+    int got_name = 0, got_url = 0, ov = 0;
+    *matched = 0;
+    if (*p != '{') return NULL;
+    p = json_ws(p + 1);
+    if (*p == '}') return p + 1;
+    while (*p) {
+        p = json_read_str(p, key, sizeof(key), &ov);
+        if (!p) return NULL;
+        p = json_ws(p);
+        if (*p != ':') return NULL;
+        p = json_ws(p + 1);
+        if (!ov && strcmp(key, "name") == 0 && *p == '"') {
+            int nov = 0;
+            p = json_read_str(p, asset_name, sizeof(asset_name), &nov);
+            if (!p) return NULL;
+            if (!nov) got_name = 1;
+        } else if (!ov && strcmp(key, "browser_download_url") == 0 && *p == '"') {
+            int uov = 0;
+            p = json_read_str(p, asset_url, sizeof(asset_url), &uov);
+            if (!p) return NULL;
+            if (!uov) got_url = 1;
+        } else {
+            p = json_skip_value(p, 1);
+            if (!p) return NULL;
+        }
+        p = json_ws(p);
+        if (*p == '}') {
+            if (got_name && strcmp(asset_name, want_name) == 0 && got_url &&
+                asset_url[0] && strlen(asset_url) < url_len &&
+                update_url_trusted(asset_url)) {
+                strcpy(url, asset_url);
+                *matched = 1;
+            }
+            return p + 1;
+        }
+        if (*p != ',') return NULL;
+        p = json_ws(p + 1);
+    }
+    return NULL;
+}
+
 int release_asset_url(const char *json, const char *name, char *url, size_t url_len)
 {
-    char pat[256];
-    snprintf(pat, sizeof(pat), "\"name\":\"%s\"", name);
-    char spaced[256];
-    snprintf(spaced, sizeof(spaced), "\"name\": \"%s\"", name);
-    const char *p = strstr(json, pat);
-    if (!p) p = strstr(json, spaced);
-    if (!p) return -1;
-    const char *u = strstr(p, "\"browser_download_url\"");
-    if (!u) return -1;
-    /* must belong to the same asset object */
-    const char *close = strchr(p, '}');
-    if (close && close < u) return -1;
-    u = strchr(u + 22, '"');
-    if (!u) return -1;
-    u++;
-    size_t n = strcspn(u, "\"");
-    if (n == 0 || n >= url_len) return -1;
-    memcpy(url, u, n);
-    url[n] = 0;
-    return update_url_trusted(url) ? 0 : -1;
+    if (!json || !name || !name[0] || !url || url_len == 0) return -1;
+    const char *p = json_ws(json);
+    if (*p != '{') return -1;
+    p = json_ws(p + 1);
+    if (*p == '}') return -1;
+    while (*p) {
+        char key[64];
+        int ov = 0;
+        p = json_read_str(p, key, sizeof(key), &ov);
+        if (!p) return -1;
+        p = json_ws(p);
+        if (*p != ':') return -1;
+        p = json_ws(p + 1);
+        if (!ov && strcmp(key, "assets") == 0 && *p == '[') {
+            p = json_ws(p + 1);
+            if (*p == ']') return -1;
+            while (*p) {
+                if (*p == '{') {
+                    int matched = 0;
+                    p = scan_asset_object(p, name, url, url_len, &matched);
+                    if (!p) return -1;
+                    if (matched) return 0;
+                } else {
+                    p = json_skip_value(p, 1);
+                    if (!p) return -1;
+                }
+                p = json_ws(p);
+                if (*p == ']') return -1;
+                if (*p != ',') return -1;
+                p = json_ws(p + 1);
+            }
+            return -1;
+        }
+        p = json_skip_value(p, 1);
+        if (!p) return -1;
+        p = json_ws(p);
+        if (*p == '}') return -1;
+        if (*p != ',') return -1;
+        p = json_ws(p + 1);
+    }
+    return -1;
 }
 
 void release_dmg_name(const char *tag, char *out, size_t out_len)
