@@ -64,8 +64,15 @@ The package installs the program, ROM, RAM and math font in
 entry and icon. Calculator state is kept in `~/.droid48/`, as on macOS.
 
 On Linux, **Install** in the update dialog downloads and verifies the new
-`.deb` (signature and SHA-256), then shows the `sudo apt install` command
-for it. It doesn't ask for root itself.
+`.deb` (signature and SHA-256), checks it again, and installs it in place
+with `pkexec /usr/bin/apt-get install -y` (the system asks for your
+password). Then it offers **Restart Now**, which saves your calculator
+state, quits, and starts the new version through `/usr/bin/mac48gx`. If
+`pkexec` isn't available, the password prompt is canceled, authorization
+isn't granted, or apt fails, MAC48GX keeps the verified `.deb` in its
+private temporary folder and shows the `sudo apt install` command for it.
+The same happens when MAC48GX isn't running from the `.deb` install
+(`/usr/lib/mac48gx/MAC48GX`).
 
 ### Apple Silicon only (arm64)
 
@@ -327,7 +334,7 @@ Full details in [CHANGELOG.md](CHANGELOG.md).
 - Clearer key labels: one sans-serif size for all shift labels (symbols stay in the math font), laid out like the calculator's faceplate with no overlaps.
 
 ### v1.2.1
-- Linux package: `mac48gx_<version>_amd64.deb` (Ubuntu/Pop!_OS 24.04+, Debian 13+), signed in `SHA256SUMS` with the .dmg. On Linux, Install in the update dialog verifies the new .deb and gives the `sudo apt install` command.
+- Linux package: `mac48gx_<version>_amd64.deb` (Ubuntu/Pop!_OS 24.04+, Debian 13+), signed in `SHA256SUMS` with the .dmg. On Linux, Install in the update dialog verifies the new .deb, installs it in place with `pkexec apt-get install` (the system password prompt), and offers Restart Now. If `pkexec` isn't available, the password prompt is canceled, or the install fails, it keeps the verified .deb and shows the `sudo apt install` command.
 
 ### v1.2.0
 - Signed in-app updates that install themselves: Install verifies the release (minisign signature bound to the tag, SHA-256, no downgrades), replaces MAC48GX.app and offers Restart Now. Also Skip This Version, release notes in the dialog, and a startup check at most once a day. 1.1.0 was tagged but never published, so this is the first release with signed updates.

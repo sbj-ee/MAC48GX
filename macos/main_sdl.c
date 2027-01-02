@@ -322,7 +322,7 @@ extern int button_released(int b);
                     "and replaces this copy of MAC48GX."
 #else
 #define INSTALL_HOW "Install downloads the .deb, checks its signature and SHA-256, " \
-                    "and tells you the apt command to install it."
+                    "and installs it (you'll be asked for your password)."
 #endif
 
 #define PASTE_HOLD_MS 100   /* same timing as press_key() in test_cases.h */

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
@@ -406,9 +407,179 @@ static int install_from_dmg(const char *dmg, const char *bundle, const char *wor
 
 #endif
 
+/* ---------------- Linux: install the verified .deb in place ---------------- */
+
+#define LINUX_PKEXEC   "/usr/bin/pkexec"
+#define LINUX_APT_GET  "/usr/bin/apt-get"
+#define LINUX_DEB_EXE  "/usr/lib/mac48gx/MAC48GX"   /* the binary the .deb installs */
+#define LINUX_LAUNCHER "/usr/bin/mac48gx"           /* the launcher the .deb installs */
+
+/* 1 when path is absolute, has no "." or ".." component, no empty component
+ * and no control characters. */
+static int clean_absolute_path(const char *path)
+{
+    if (!path || path[0] != '/') return 0;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++)
+        if (*p < 0x20 || *p == 0x7f) return 0;
+    const char *c = path + 1;
+    while (*c) {
+        const char *e = strchr(c, '/');
+        size_t n = e ? (size_t)(e - c) : strlen(c);
+        if (n == 0 && e) return 0;                          /* "//" */
+        if ((n == 1 && c[0] == '.') || (n == 2 && c[0] == '.' && c[1] == '.')) return 0;
+        if (!e) break;
+        c = e + 1;
+    }
+    return 1;
+}
+
+int update_linux_install_argv(const char *deb_path, int verified, char **argv, int argv_len)
+{
+    if (!argv || argv_len < 6) return -1;
+    argv[0] = NULL;
+    if (!verified || !clean_absolute_path(deb_path)) return -1;
+    size_t n = strlen(deb_path);
+    if (n < 5 || strcmp(deb_path + n - 4, ".deb") != 0) return -1;
+    argv[0] = LINUX_PKEXEC;
+    argv[1] = LINUX_APT_GET;
+    argv[2] = "install";
+    argv[3] = "-y";
+    argv[4] = (char *)deb_path;
+    argv[5] = NULL;
+    return 0;
+}
+
+/* 1 when the file's folder is owned by this user with mode 0700 and the
+ * file is a regular file (not a symlink) owned by this user that nobody
+ * else can write. */
+static int in_private_dir(const char *path)
+{
+    char dir[PATH_MAX];
+    struct stat st;
+    if (strlen(path) >= sizeof(dir)) return 0;
+    strcpy(dir, path);
+    char *slash = strrchr(dir, '/');
+    if (!slash || slash == dir) return 0;
+    *slash = 0;
+    if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & 0777) != 0700)
+        return 0;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & 0022))
+        return 0;
+    return 1;
+}
+
+/* Check the downloaded package again, from the signature up, right before
+ * it is handed to pkexec: the signature on SHA256SUMS, the trusted comment
+ * naming this release, and the .deb's SHA-256. */
+static int reverify_package(const char *dir, const char *asset, const char *tag, const char *pub)
+{
+    char p[PATH_MAX], want[65], have[65], comment[256], expected[256];
+    size_t sums_len = 0;
+    snprintf(p, sizeof(p), "%s/SHA256SUMS", dir);
+    char *sums = read_file(p, 1 << 20, &sums_len);
+    snprintf(p, sizeof(p), "%s/SHA256SUMS.minisig", dir);
+    char *sig = read_file(p, 1 << 16, NULL);
+    int ok = sums && sig && minisign_verify(pub, (unsigned char *)sums, sums_len, sig) == 0;
+    snprintf(expected, sizeof(expected), "MAC48GX %s SHA256SUMS", tag);
+    ok = ok && minisign_trusted_comment(sig, comment, sizeof(comment)) == 0 &&
+         strcmp(comment, expected) == 0;
+    ok = ok && checksum_for(sums, asset, want) == 0;
+    free(sums);
+    free(sig);
+    if (!ok) return -1;
+    snprintf(p, sizeof(p), "%s/%s", dir, asset);
+    if (sha256_file_hex(p, have) != 0 || strcmp(have, want) != 0) return -1;
+    return 0;
+}
+
+/* Like run_quiet(), but returns the exit status (128 + signal when killed),
+ * or -1 if the program couldn't be started. pkexec uses 126 and 127. */
+static int linux_run_real(char *const argv[], void *ctx)
+{
+    (void)ctx;
+    posix_spawn_file_actions_t fa;
+    pid_t pid;
+    int st = 0;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    int rc = posix_spawn(&pid, argv[0], &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) return -1;
+    while (waitpid(pid, &st, 0) < 0)
+        if (errno != EINTR) return -1;
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return -1;
+}
+
+static int is_executable(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, X_OK) == 0;
+}
+
+static void manual_message(char *msg, int msg_len, const char *why, const char *tag, const char *path)
+{
+    snprintf(msg, msg_len,
+             "%s%sMAC48GX %s was downloaded and its signature and SHA-256 were verified:\n\n%s\n\n"
+             "Install it from a terminal, then restart MAC48GX:\n\n  sudo apt install %s",
+             why, why[0] ? "\n\n" : "", tag, path, path);
+}
+
+int update_linux_install_deb(const char *dir, const char *deb_path, const char *tag, const char *asset,
+                             const char *pubkey_b64, const char *running_exe,
+                             const char *pkexec, const char *apt_get, update_run_fn run, void *ctx,
+                             char *msg, int msg_len)
+{
+    char why[300] = "";
+    char *argv[6];
+
+    if (!run) run = linux_run_real;
+    if (!is_executable(pkexec) || !is_executable(apt_get)) {
+        manual_message(msg, msg_len, "pkexec or apt-get isn't available, so MAC48GX can't install the update itself.",
+                       tag, deb_path);
+        return INST_DONE;
+    }
+    if (!running_exe || strcmp(running_exe, LINUX_DEB_EXE) != 0) {
+        snprintf(why, sizeof(why), "This MAC48GX (%.120s) wasn't installed from the .deb, so the package "
+                 "wasn't installed in its place automatically.", running_exe ? running_exe : "unknown");
+        manual_message(msg, msg_len, why, tag, deb_path);
+        return INST_DONE;
+    }
+    if (update_linux_install_argv(deb_path, 1, argv, 6) != 0 || !in_private_dir(deb_path)) {
+        snprintf(msg, msg_len, "The verified package isn't in a private folder, so it wasn't installed. "
+                 "Nothing was installed.");
+        return INST_FAILED;
+    }
+    /* Last check before root sees the file. */
+    if (reverify_package(dir, asset, tag, pubkey_b64) != 0) {
+        snprintf(msg, msg_len, "The downloaded package changed after it was verified. Nothing was installed.");
+        return INST_FAILED;
+    }
+    int code = run(argv, ctx);
+    if (code == 0) {
+        snprintf(msg, msg_len, "MAC48GX %s is installed.\nRestart MAC48GX to start using it.", tag);
+        return INST_INSTALLED;
+    }
+    if (code == 126)
+        snprintf(why, sizeof(why), "The password prompt was canceled, so the update wasn't installed.");
+    else if (code == 127)
+        snprintf(why, sizeof(why), "Authorization wasn't granted, so the update wasn't installed.");
+    else if (code < 0)
+        snprintf(why, sizeof(why), "The installer couldn't be started, so the update wasn't installed.");
+    else
+        snprintf(why, sizeof(why), "apt-get couldn't install the update (exit %d).", code);
+    manual_message(msg, msg_len, why, tag, deb_path);
+    return INST_DONE;
+}
+
 /* ---------------- install thread ---------------- */
 
 static char inst_bundle[PATH_MAX];   /* the bundle that was replaced (for relaunch) */
+static int  inst_linux = 0;          /* Linux: the .deb was installed in place (for relaunch) */
 
 static void *inst_thread(void *arg)
 {
@@ -457,14 +628,25 @@ static void *inst_thread(void *arg)
         }
 #else
         else {
-            /* Linux: installing a .deb needs root. Keep the verified package
-             * (in a folder only this user can read) and say how to install it. */
+            /* Linux: install the verified .deb with pkexec apt-get, then
+             * offer a restart. If pkexec is missing, canceled or fails, keep
+             * the verified package and show the sudo apt install command. */
             (void)bundle;
-            state = INST_DONE;
-            snprintf(msg, sizeof(msg),
-                     "MAC48GX %s was downloaded and its signature and SHA-256 were verified:\n\n%s\n\n"
-                     "Install it from a terminal, then restart MAC48GX:\n\n  sudo apt install %s",
-                     tag, path, path);
+            chmod(dir, 0700);
+            chmod(path, 0600);
+            char exe[PATH_MAX] = "";
+            ssize_t en = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+            if (en > 0) exe[en] = 0; else exe[0] = 0;
+            state = update_linux_install_deb(dir, path, tag, pkg, UPDATE_SIGNING_PUBLIC_KEY, exe,
+                                             LINUX_PKEXEC, LINUX_APT_GET, NULL, NULL, msg, sizeof(msg));
+            if (state == INST_INSTALLED) {
+                pthread_mutex_lock(&upd_lock);
+                inst_linux = 1;
+                pthread_mutex_unlock(&upd_lock);
+                remove_tree(dir);
+            } else if (state == INST_FAILED) {
+                remove_tree(dir);
+            }
         }
 #endif
     }
@@ -482,6 +664,27 @@ void update_relaunch(void)
     pthread_mutex_lock(&upd_lock);
     snprintf(bundle, sizeof(bundle), "%s", inst_bundle);
     pthread_mutex_unlock(&upd_lock);
+#ifndef __APPLE__
+    int linux_installed;
+    pthread_mutex_lock(&upd_lock);
+    linux_installed = inst_linux;
+    pthread_mutex_unlock(&upd_lock);
+    if (linux_installed) {
+        /* Start the new version through the launcher the .deb installs, by
+         * full path, so it finds its ROM, RAM and fonts. Don't wait for it. */
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+        pid_t pid;
+        char *launch[] = { LINUX_LAUNCHER, NULL };
+        if (posix_spawn(&pid, launch[0], NULL, &attr, launch, environ) != 0) {
+            char *direct[] = { LINUX_DEB_EXE, NULL };
+            posix_spawn(&pid, direct[0], NULL, &attr, direct, environ);
+        }
+        posix_spawnattr_destroy(&attr);
+        return;
+    }
+#endif
     if (!bundle[0]) return;
     char *argv[] = { "/usr/bin/open", "-n", bundle, NULL };
     run_quiet(argv);

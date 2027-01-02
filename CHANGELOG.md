@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.5 — Linux updates install themselves
+
+- **Linux: Install now installs the update in place.** After the new
+  `.deb` is downloaded and its signature and SHA-256 are checked, MAC48GX
+  checks it again and installs it with `pkexec apt-get install`. Your
+  system asks for your password. Then it offers **Restart Now**, which
+  saves your calculator state, quits, and starts the new version, as on
+  macOS. Before, it only showed the `sudo apt install` command.
+- If `pkexec` isn't available, you cancel the password prompt, or the
+  install fails, MAC48GX keeps the verified `.deb` and shows the
+  `sudo apt install` command, as before. The same happens when MAC48GX
+  isn't running from the `.deb` install. If the package changed after it
+  was verified, nothing is installed.
+- The release signing key and the signed release files are unchanged.
+
 ## 1.2.4 — 2026-12-31 — macOS Developer ID signing and notarization
 
 - **Signed and notarized macOS release.** The universal DMG (Apple Silicon

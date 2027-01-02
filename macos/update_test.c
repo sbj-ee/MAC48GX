@@ -106,6 +106,159 @@ static void setup_release(const char *dmg_body, const char *listed_body, int sig
     write_file(srcdir, "SHA256SUMS.minisig", sig, strlen(sig));
 }
 
+#ifndef __APPLE__
+/* ---- Linux: install the verified .deb in place with pkexec apt-get ---- */
+static int fake_code, fake_calls;
+static char fake_argv[6][512];
+static int fake_argc;
+
+static int fake_run(char *const argv[], void *ctx)
+{
+    (void)ctx;
+    fake_calls++;
+    fake_argc = 0;
+    for (int i = 0; argv[i] && i < 6; i++) {
+        snprintf(fake_argv[i], sizeof(fake_argv[i]), "%s", argv[i]);
+        fake_argc++;
+    }
+    return fake_code;
+}
+
+static void linux_install_tests(void)
+{
+    char *argv[6];
+    const char *good = "/tmp/MAC48GX-update-abc123/mac48gx_9.0.0_amd64.deb";
+
+    /* argv: absolute pkexec and apt-get, no shell */
+    CHECK(update_linux_install_argv(good, 1, argv, 6) == 0);
+    CHECK(argv[0] && strcmp(argv[0], "/usr/bin/pkexec") == 0);
+    CHECK(argv[1] && strcmp(argv[1], "/usr/bin/apt-get") == 0);
+    CHECK(argv[2] && strcmp(argv[2], "install") == 0);
+    CHECK(argv[3] && strcmp(argv[3], "-y") == 0);
+    CHECK(argv[4] && strcmp(argv[4], good) == 0);
+    CHECK(argv[5] == NULL);
+    for (int i = 0; i < 5; i++)
+        CHECK(argv[i] && strcmp(argv[i], "/bin/sh") != 0 && strcmp(argv[i], "-c") != 0);
+
+    /* rejects an unverified package and paths that aren't clean and absolute */
+    CHECK(update_linux_install_argv(good, 0, argv, 6) != 0 && argv[0] == NULL);
+    CHECK(update_linux_install_argv("mac48gx_9.0.0_amd64.deb", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("./mac48gx_9.0.0_amd64.deb", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("tmp/mac48gx_9.0.0_amd64.deb", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("/tmp/../etc/x.deb", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("/tmp/./x.deb", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("/tmp//x.deb", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("/tmp/x.deb/..", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("/tmp/x.deb\nrm", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv("/tmp/x.dmg", 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv(NULL, 1, argv, 6) != 0);
+    CHECK(update_linux_install_argv(good, 1, argv, 5) != 0);
+    /* shell characters in a file name are just characters: passed as one argument */
+    CHECK(update_linux_install_argv("/tmp/a b;c$(d).deb", 1, argv, 6) == 0 &&
+          strcmp(argv[4], "/tmp/a b;c$(d).deb") == 0);
+
+    /* A signed release downloaded into a private folder */
+    const char *asset = "mac48gx_9.0.0_amd64.deb";
+    char h[65], sums[256], sig[1024], dir[600], deb[700], p[800], msg[1024];
+    sha256_hex((const unsigned char *)"fake deb bytes", 14, h);
+    snprintf(sums, sizeof(sums), "%s  %s\n", h, asset);
+    make_minisig((const unsigned char *)sums, strlen(sums), "MAC48GX v9.0.0 SHA256SUMS", sig, sizeof(sig));
+    char tmpl[] = "/tmp/mac48gx-linux-install-XXXXXX";
+    CHECK(mkdtemp(tmpl) != NULL);
+    snprintf(dir, sizeof(dir), "%s", tmpl);
+    chmod(dir, 0700);
+    snprintf(deb, sizeof(deb), "%s/%s", dir, asset);
+
+    #define RESET_RELEASE() do { \
+        write_file(dir, asset, "fake deb bytes", 14); chmod(deb, 0600); \
+        write_file(dir, "SHA256SUMS", sums, strlen(sums)); \
+        write_file(dir, "SHA256SUMS.minisig", sig, strlen(sig)); \
+        fake_calls = 0; msg[0] = 0; } while (0)
+    #define INSTALL(exe, pk, apt) update_linux_install_deb(dir, deb, "v9.0.0", asset, pub_b64, exe, pk, apt, \
+                                                          fake_run, NULL, msg, sizeof(msg))
+    const char *PK = "/bin/sh", *APT = "/bin/sh";   /* stand-ins that exist; never run */
+    const char *EXE = "/usr/lib/mac48gx/MAC48GX";
+
+    /* success: runs the argv, reports installed */
+    RESET_RELEASE();
+    fake_code = 0;
+    CHECK(INSTALL(EXE, PK, APT) == INST_INSTALLED);
+    CHECK(fake_calls == 1 && fake_argc == 5);
+    CHECK(strcmp(fake_argv[0], "/usr/bin/pkexec") == 0 && strcmp(fake_argv[1], "/usr/bin/apt-get") == 0);
+    CHECK(strcmp(fake_argv[4], deb) == 0);
+    CHECK(strstr(msg, "is installed") != NULL && strstr(msg, "Restart") != NULL);
+
+    /* canceled password prompt (126), not authorized (127), apt failure, couldn't start */
+    RESET_RELEASE();
+    fake_code = 126;
+    CHECK(INSTALL(EXE, PK, APT) == INST_DONE && fake_calls == 1);
+    CHECK(strstr(msg, "canceled") != NULL && strstr(msg, "sudo apt install ") != NULL && strstr(msg, deb) != NULL);
+    CHECK(access(deb, F_OK) == 0);   /* kept for the manual install */
+    RESET_RELEASE();
+    fake_code = 127;
+    CHECK(INSTALL(EXE, PK, APT) == INST_DONE);
+    CHECK(strstr(msg, "Authorization") != NULL && strstr(msg, "sudo apt install ") != NULL);
+    RESET_RELEASE();
+    fake_code = 100;
+    CHECK(INSTALL(EXE, PK, APT) == INST_DONE);
+    CHECK(strstr(msg, "exit 100") != NULL && strstr(msg, "sudo apt install ") != NULL);
+    RESET_RELEASE();
+    fake_code = -1;
+    CHECK(INSTALL(EXE, PK, APT) == INST_DONE);
+    CHECK(strstr(msg, "couldn't be started") != NULL && strstr(msg, "sudo apt install ") != NULL);
+
+    /* pkexec or apt-get missing: fallback without running anything */
+    RESET_RELEASE();
+    fake_code = 0;
+    CHECK(INSTALL(EXE, "/nonexistent/pkexec", APT) == INST_DONE && fake_calls == 0);
+    CHECK(strstr(msg, "pkexec or apt-get isn't available") != NULL && strstr(msg, "sudo apt install ") != NULL);
+    CHECK(INSTALL(EXE, PK, "/nonexistent/apt-get") == INST_DONE && fake_calls == 0);
+
+    /* not running from the .deb's install path: fallback, nothing run */
+    RESET_RELEASE();
+    CHECK(INSTALL("/srv/src/MAC48GX/macos/build/MAC48GX", PK, APT) == INST_DONE && fake_calls == 0);
+    CHECK(strstr(msg, "wasn't installed from the .deb") != NULL && strstr(msg, "sudo apt install ") != NULL);
+    CHECK(INSTALL("", PK, APT) == INST_DONE && fake_calls == 0);
+
+    /* folder not private (0755): refused, nothing run */
+    RESET_RELEASE();
+    chmod(dir, 0755);
+    CHECK(INSTALL(EXE, PK, APT) == INST_FAILED && fake_calls == 0);
+    chmod(dir, 0700);
+
+    /* package swapped after the download check: refused, nothing run */
+    RESET_RELEASE();
+    write_file(dir, asset, "evil deb bytes", 14);
+    CHECK(INSTALL(EXE, PK, APT) == INST_FAILED && fake_calls == 0);
+    CHECK(strstr(msg, "changed after it was verified") != NULL);
+
+    /* signature for another release: refused */
+    RESET_RELEASE();
+    make_minisig((const unsigned char *)sums, strlen(sums), "MAC48GX v8.0.0 SHA256SUMS", sig, sizeof(sig));
+    write_file(dir, "SHA256SUMS.minisig", sig, strlen(sig));
+    CHECK(INSTALL(EXE, PK, APT) == INST_FAILED && fake_calls == 0);
+    make_minisig((const unsigned char *)sums, strlen(sums), "MAC48GX v9.0.0 SHA256SUMS", sig, sizeof(sig));
+
+    /* signed with another key: refused */
+    RESET_RELEASE();
+    CHECK(update_linux_install_deb(dir, deb, "v9.0.0", asset, UPDATE_SIGNING_PUBLIC_KEY, EXE, PK, APT,
+                                   fake_run, NULL, msg, sizeof(msg)) == INST_FAILED && fake_calls == 0);
+
+    /* a symlink in place of the package: refused */
+    RESET_RELEASE();
+    snprintf(p, sizeof(p), "%s/elsewhere.deb", dir);
+    write_file(dir, "elsewhere.deb", "fake deb bytes", 14);
+    unlink(deb);
+    CHECK(symlink(p, deb) == 0);
+    CHECK(INSTALL(EXE, PK, APT) == INST_FAILED && fake_calls == 0);
+
+    snprintf(p, sizeof(p), "rm -rf '%s'", dir);
+    CHECK(system(p) == 0);
+    #undef RESET_RELEASE
+    #undef INSTALL
+}
+#endif
+
 static int cp_copy(const char *src, const char *dst)
 {
     char cmd[2048];
@@ -364,6 +517,10 @@ int main(void)
     update_skip_version("v9.0.0");
     CHECK(update_is_skipped("v9.0.0"));
     CHECK(!update_is_skipped("v9.0.1"));                   /* newer is offered again */
+
+#ifndef __APPLE__
+    linux_install_tests();
+#endif
 
     printf("update tests: %d passed, %d failed\n", passes, fails);
     return fails ? 1 : 0;

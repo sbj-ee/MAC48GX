@@ -335,7 +335,7 @@ When a newer version exists, a dialog shows its release notes with four choices:
 
 If any check fails, nothing is installed and the download is deleted.
 
-**On Linux**, Install downloads the new `.deb` and runs the same checks, then shows the command to install it (`sudo apt install <path>`), because installing a package needs root. Restart MAC48GX afterwards.
+**On Linux**, Install downloads the new `.deb` and runs the same checks, then checks it again and installs it in place with `pkexec apt-get install`. Your system asks for your password. Then it offers **Restart Now**, which saves your calculator state, quits, and opens the new version. If `pkexec` isn't available, you cancel the password prompt, or the install fails, MAC48GX keeps the verified `.deb` and shows the command to install it yourself (`sudo apt install <path>`). Restart MAC48GX afterwards.
 
 **If MAC48GX can't replace itself**, it opens the verified disk image instead, so you can drag MAC48GX.app to Applications by hand. This happens when the app isn't running from an app bundle, or when your account can't write to the folder the app is in.
 
