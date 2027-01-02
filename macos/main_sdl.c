@@ -45,6 +45,12 @@
 #include "x48.h"
 #include "rpl.h"
 #include "update_check.h"
+#include "bitmaps/ann_left.h"
+#include "bitmaps/ann_right.h"
+#include "bitmaps/ann_alpha.h"
+#include "bitmaps/ann_battery.h"
+#include "bitmaps/ann_busy.h"
+#include "bitmaps/ann_io.h"
 
 /* ------------------------------------------------------------------
  * Globals required by the emulator core
@@ -250,68 +256,67 @@ static void *emulator_thread(void *arg)
 }
 
 /* ------------------------------------------------------------------
- * SDL2 display
+ * SDL2 display — faithful HP 48GX geometry & proportions
  *
  * The LCD buffer is two arrays of RGB565 shorts:
- *   disp_buf_header_short[14 * 262]  — annunciator area (14 px tall)
- *   disp_buf_short       [128 * 262] — LCD area (128 px tall)
+ *   disp_buf_header_short[14 * 262]  — unused header strip
+ *   disp_buf_short       [128 * 262] — 131x64 LCD doubled to 262x128
  *
- * We combine them into a single 262×142 SDL texture and scale up.
+ * We blit only the 128-row active LCD at integer 3x scale (393x192)
+ * beneath a 26px annunciator glass strip (total glass 393x218), and
+ * align all 6 soft-menu keys dead-center beneath the 6 LCD menu tabs.
  *
- * Layout (all coordinates in logical screen pixels):
- *
- *   Unified scale: 3/2 = 1.5x
- *   Button orig coords: x 0..295 wide, y 0..425 tall
- *   Button screen:      444 wide × 639 tall
- *   LCD screen (1.5x):  393 wide × 213 tall, centered in 444
- *   Window:             444 wide × 860 tall
- *                       (fits on any Mac screen ≥ 900 logical px)
+ * Window: 465 x 872 logical px (~1.88:1, fits comfortably on 900px displays)
  * ------------------------------------------------------------------ */
 
-#define LCD_W   262
-#define LCD_H   128
-#define HDR_H    14
-#define FULL_H  (HDR_H + LCD_H)   /* 142 */
+#define LCD_W    262
+#define LCD_H    128
+#define LCD_PX_W 131
+#define LCD_PX_H  64
+#define LCD_SCALE  3
 
-/* Scale: 2x horizontal, 10/7≈1.43x vertical (compact rows) */
-#define SC_NUM   2
-#define SC_DEN   1
-#define SCV_NUM  13
-#define SCV_DEN  10
+#define LCD_SW   (LCD_PX_W * LCD_SCALE)   /* 393 */
+#define LCD_ACT_H (LCD_PX_H * LCD_SCALE)  /* 192 */
+#define ANN_H     26                      /* annunciator strip height */
+#define LCD_SH   (ANN_H + LCD_ACT_H)      /* 218 */
 
-/* LCD area in screen pixels (uses horizontal scale) */
-#define LCD_SW  ((LCD_W * SC_NUM) / SC_DEN)    /* 458 */
-#define LCD_SH  ((FULL_H * SC_NUM) / SC_DEN)   /* 248 */
+#define WIN_W    465                      /* (465 - 393) / 2 = 36 exact */
+#define WIN_H    872
 
-/* Button area in screen pixels */
-#define BTN_ORIG_W  296
-#define BTN_ORIG_H  426
-#define BTN_SW      ((BTN_ORIG_W * SC_NUM) / SC_DEN)    /* 518 */
-#define BTN_SH      ((BTN_ORIG_H * SCV_NUM) / SCV_DEN)  /* 608 */
+#define LCD_X    ((WIN_W - LCD_SW) / 2)   /* 36 */
+#define LCD_Y    74                       /* glass top (header plate sits above) */
+#define LCD_ACT_Y (LCD_Y + ANN_H)         /* 100 */
 
-/* Window dimensions */
-#define BTN_MARGIN 20
-#define WIN_W   (BTN_SW + 2 * BTN_MARGIN)     /* 474 */
-#define LCD_X   ((WIN_W - LCD_SW) / 2)        /* center LCD */
-#define TITLE_H 22                            /* space for title above LCD */
-#define LCD_Y   TITLE_H
-#define BTN_X   BTN_MARGIN
-#define BTN_Y   (LCD_Y + LCD_SH + 16)         /* space between LCD and buttons */
-#define WIN_H   (BTN_Y + BTN_SH + 26)         /* space for CANCEL label */
+/* Keypad geometry (derived in button_rect()) */
+#define KEY_UPPER_W   54
+#define KEY_UPPER_H   32
+#define KEY_MENU_W    54
+#define KEY_MENU_H    22
+#define KEY_MENU_Y   304
+#define KEY_UPPER_Y0 366
+#define KEY_UPPER_DY  56
+#define KEY_LOWER_H   38
+#define KEY_LOWER_Y0 600
+#define KEY_LOWER_DY  64
+#define KEY_LEFT_X    41                  /* left edge matches menu col 0 */
+#define KEY_RIGHT_X  425                  /* right edge matches menu col 5 */
+#define KEY_NUM_X0   115                  /* wider gap after shift column */
+#define KEY_NUM_W     68
 
 extern unsigned short disp_buf_short[];        /* defined in lcd_mac.c */
-extern unsigned short disp_buf_header_short[]; /* defined in lcd_mac.c */
 extern int            flipable;                /* defined in lcd_mac.c */
+extern uint8_t        ann_boolean[6];          /* defined in lcd_mac.c */
 
-/* Combined pixel buffer: HDR_H + LCD_H rows, LCD_W cols, RGB565 */
-static Uint16 combined_buf[FULL_H * LCD_W];
+/* Cached static UI textures (built once in build_ui_textures) */
+static SDL_Texture *tex_faceplate   = NULL;
+static SDL_Texture *tex_btn_up[49];
+static SDL_Texture *tex_btn_dn[49];
+static SDL_Texture *tex_lcd_overlay = NULL;
+static SDL_Texture *tex_ann_on[6];
+static SDL_Texture *tex_ann_off[6];
 
-/* Annunciator names drawn over the header strip */
-static const char *ann_names[] = { "<<", ">>", "ALPHA", "BAT", "BUSY", "IO" };
-/* Annunciator x positions (original coords) */
-static const int ann_x[] = { 16, 61, 106, 151, 196, 241 };
-
-extern uint8_t ann_boolean[6]; /* defined in lcd_mac.c */
+/* Forward decl for layout helper used by hit_test and rendering */
+static void button_rect(int i, SDL_Rect *r);
 
 extern int button_pressed(int b);
 extern int button_released(int b);
@@ -423,22 +428,63 @@ static void update_audio(void)
     }
 }
 
-/* Convert original button coordinate to screen coordinate */
-static int btn_to_screen_x(int bx)
+/* Exact logical screen rectangle for button i (0..48).
+ * Single source of truth used by both rendering and hit_test().
+ * Columns 0..5 align dead-center beneath the 6 HP 48GX LCD menu tabs
+ * (each tab is 21px wide with 1px gap across the 131px LCD). */
+static int upper_col_x(int col)
 {
-    return BTN_X + (bx * SC_NUM) / SC_DEN;
+    int cx = LCD_X + (int)((col * 22 + 10.5) * LCD_SCALE + 0.5);
+    return cx - KEY_UPPER_W / 2;
 }
-static int btn_to_screen_y(int by)
+
+static int lower_num_col_x(int col)
 {
-    return BTN_Y + (by * SCV_NUM) / SCV_DEN;
+    /* Spread 4 columns evenly from KEY_NUM_X0 to KEY_RIGHT_X */
+    int span = (KEY_RIGHT_X - KEY_NUM_X0) - KEY_NUM_W;
+    return KEY_NUM_X0 + (col * span + 1) / 3;
 }
-static int btn_screen_w(unsigned int bw)
+
+static void button_rect(int i, SDL_Rect *r)
 {
-    return (bw * SC_NUM) / SC_DEN;
-}
-static int btn_screen_h(unsigned int bh)
-{
-    return (bh * SCV_NUM) / SCV_DEN;
+    if (i < 6) {
+        r->x = upper_col_x(i);
+        r->y = KEY_MENU_Y;
+        r->w = KEY_MENU_W;
+        r->h = KEY_MENU_H;
+    } else if (i < 24) {
+        int row = (i - 6) / 6;
+        int col = (i - 6) % 6;
+        r->x = upper_col_x(col);
+        r->y = KEY_UPPER_Y0 + row * KEY_UPPER_DY;
+        r->w = KEY_UPPER_W;
+        r->h = KEY_UPPER_H;
+    } else if (i == 24) {
+        /* Double-wide ENTER key spanning columns 0 and 1 */
+        r->x = upper_col_x(0);
+        r->y = KEY_UPPER_Y0 + 3 * KEY_UPPER_DY;
+        r->w = (upper_col_x(1) + KEY_UPPER_W) - upper_col_x(0);
+        r->h = KEY_UPPER_H;
+    } else if (i < 29) {
+        int col = i - 23; /* 2..5 */
+        r->x = upper_col_x(col);
+        r->y = KEY_UPPER_Y0 + 3 * KEY_UPPER_DY;
+        r->w = KEY_UPPER_W;
+        r->h = KEY_UPPER_H;
+    } else {
+        int idx = i - 29;
+        int row = idx / 5;
+        int col = idx % 5;
+        r->y = KEY_LOWER_Y0 + row * KEY_LOWER_DY;
+        r->h = KEY_LOWER_H;
+        if (col == 0) {
+            r->x = KEY_LEFT_X;
+            r->w = KEY_UPPER_W;
+        } else {
+            r->x = lower_num_col_x(col - 1);
+            r->w = KEY_NUM_W;
+        }
+    }
 }
 
 /* Hit test: returns button index or -1 */
@@ -446,23 +492,19 @@ static int hit_test(int mx, int my)
 {
     int i;
     for (i = 0; i < NUM_BUTTONS; i++) {
-        int sx = btn_to_screen_x(buttons[i].x);
-        int sy = btn_to_screen_y(buttons[i].y);
-        int sw = btn_screen_w(buttons[i].w);
-        int sh = btn_screen_h(buttons[i].h);
-        if (mx >= sx && mx < sx + sw && my >= sy && my < sy + sh)
+        SDL_Rect r;
+        button_rect(i, &r);
+        if (mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h)
             return i;
     }
     /* Second pass: nearest button within snap distance (fills inter-button gaps) */
     int best = -1;
-    int best_dist = 18 * 18;
+    int best_dist = 10 * 10;
     for (i = 0; i < NUM_BUTTONS; i++) {
-        int sx = btn_to_screen_x(buttons[i].x);
-        int sy = btn_to_screen_y(buttons[i].y);
-        int sw = btn_screen_w(buttons[i].w);
-        int sh = btn_screen_h(buttons[i].h);
-        int ex = (mx < sx) ? sx : (mx >= sx + sw) ? sx + sw - 1 : mx;
-        int ey = (my < sy) ? sy : (my >= sy + sh) ? sy + sh - 1 : my;
+        SDL_Rect r;
+        button_rect(i, &r);
+        int ex = (mx < r.x) ? r.x : (mx >= r.x + r.w) ? r.x + r.w - 1 : mx;
+        int ey = (my < r.y) ? r.y : (my >= r.y + r.h) ? r.y + r.h - 1 : my;
         int dx = mx - ex, dy = my - ey;
         int dist = dx * dx + dy * dy;
         if (dist < best_dist) { best_dist = dist; best = i; }
@@ -530,25 +572,34 @@ static int keysym_to_button(SDL_Keycode sym)
 /* ------------------------------------------------------------------
  * Fonts
  * ------------------------------------------------------------------ */
-static TTF_Font *font_btn      = NULL;  /* button face label (13pt)      */
-static TTF_Font *font_btn_lg   = NULL;  /* large number labels (16pt)    */
-static TTF_Font *font_btn_sm   = NULL;  /* small labels on menu/ENTER    */
+static TTF_Font *font_btn      = NULL;  /* button face label (14pt)      */
+static TTF_Font *font_btn_lg   = NULL;  /* large number labels (22pt)    */
+static TTF_Font *font_btn_op   = NULL;  /* arithmetic operator labels    */
+static TTF_Font *font_btn_sm   = NULL;  /* small labels on ENTER/ON      */
+static TTF_Font *font_btn_sup  = NULL;  /* superscript x on y^x          */
+static TTF_Font *font_btn_sym  = NULL;  /* Greek alpha α fallback font   */
 static TTF_Font *font_shift    = NULL;  /* math symbols in shift labels (Asana-Math) */
 static TTF_Font *font_label    = NULL;  /* shift labels: sans-serif, one size for all */
-static TTF_Font *font_title    = NULL;  /* title text (11pt bold)        */
+static TTF_Font *font_sym_lbl  = NULL;  /* larger bold ASCII symbols above 0 . SPC ÷ × - + */
+static TTF_Font *font_sym_math = NULL;  /* larger math symbols above 0 . SPC - (→ ↵ π ∠ « ») */
+static TTF_Font *font_alpha    = NULL;  /* subtle A-Z faceplate legends  */
+static TTF_Font *font_brand    = NULL;  /* header badge MAC/48GX         */
+static TTF_Font *font_brand_sm = NULL;  /* header micro legend           */
+static TTF_Font *font_title    = NULL;  /* overlay title text            */
+static TTF_Font *font_ui       = NULL;  /* overlay body text             */
+
+static const char *shift_font_path = NULL;
+static int         label_font_size = 11;
 
 /* ------------------------------------------------------------------
  * HP-48GX color palette
  * ------------------------------------------------------------------ */
-#define CLR_BODY_R   35
-#define CLR_BODY_G   45
-#define CLR_BODY_B   45
-
-static const SDL_Color clr_white   = { 220, 220, 220, 255 };
-static const SDL_Color clr_lshift  = { 190, 140, 230, 255 };  /* purple — left shift (◄) */
-static const SDL_Color clr_rshift  = { 130, 210, 190, 255 };  /* green/teal — right shift (►) */
-static const SDL_Color clr_alpha   = { 150, 220, 200, 255 };  /* brighter green for alpha letters */
-static const SDL_Color clr_title   = { 200, 200, 200, 255 };
+static const SDL_Color clr_white   = { 232, 236, 238, 255 };
+static const SDL_Color clr_lshift  = { 196, 148, 232, 255 };  /* purple — left shift (↰) */
+static const SDL_Color clr_rshift  = { 112, 208, 190, 255 };  /* teal/green — right shift (↱) */
+static const SDL_Color clr_alpha   = { 198, 206, 210, 255 };  /* crisp silver-white for A-Z */
+static const SDL_Color clr_sub     = { 208, 214, 218, 255 };  /* CANCEL under ON */
+static const SDL_Color clr_title   = { 222, 228, 232, 255 };
 
 /* Primary button face labels — using ASCII where Unicode fails */
 static const char *btn_labels[NUM_BUTTONS] = {
@@ -632,30 +683,250 @@ static const char *trim_label(const char *s, char *buf, int bufsz)
  * Text drawing helpers
  * ------------------------------------------------------------------ */
 
-/* Draw a filled rounded rectangle using scanlines */
-static void fill_rounded_rect(SDL_Renderer *renderer, int x, int y, int w, int h, int rad)
-{
-    int row;
-    if (rad > h/2) rad = h/2;
-    if (rad > w/2) rad = w/2;
+/* ------------------------------------------------------------------
+ * Anti-aliased SDF surface drawing helpers (used once at startup to
+ * pre-render the HP 48GX faceplate, sculpted 3D keycaps, vector glyphs,
+ * LCD overlay, and rounded overlay cards).
+ * ------------------------------------------------------------------ */
 
-    for (row = 0; row < h; row++) {
-        int x0 = x, x1 = x + w - 1;
-        if (row < rad) {
-            /* Top rounded edge */
-            int dy = rad - row;
-            int dx = rad - (int)(sqrt((double)(rad*rad - dy*dy)) + 0.5);
-            x0 += dx;
-            x1 -= dx;
-        } else if (row >= h - rad) {
-            /* Bottom rounded edge */
-            int dy = row - (h - 1 - rad);
-            int dx = rad - (int)(sqrt((double)(rad*rad - dy*dy)) + 0.5);
-            x0 += dx;
-            x1 -= dx;
+static inline Uint8 clamp_u8(int v)
+{
+    return (Uint8)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+static inline float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+/* Straight-alpha blend onto an ARGB8888 surface */
+static inline void surf_blend_px(SDL_Surface *s, int x, int y,
+                                 Uint8 r, Uint8 g, Uint8 b, float a)
+{
+    if (a <= 0.001f || x < 0 || y < 0 || x >= s->w || y >= s->h) return;
+    if (a > 1.0f) a = 1.0f;
+    Uint32 *row = (Uint32 *)((Uint8 *)s->pixels + y * s->pitch);
+    Uint32 dst = row[x];
+    float da = ((dst >> 24) & 0xFF) / 255.0f;
+    float dr = ((dst >> 16) & 0xFF);
+    float dg = ((dst >>  8) & 0xFF);
+    float db = ((dst      ) & 0xFF);
+    float oa = a + da * (1.0f - a);
+    if (oa <= 0.0001f) { row[x] = 0; return; }
+    float or_ = (r * a + dr * da * (1.0f - a)) / oa;
+    float og  = (g * a + dg * da * (1.0f - a)) / oa;
+    float ob  = (b * a + db * da * (1.0f - a)) / oa;
+    row[x] = ((Uint32)(oa * 255.0f + 0.5f) << 24) |
+             ((Uint32)(or_ + 0.5f) << 16) |
+             ((Uint32)(og  + 0.5f) <<  8) |
+             ((Uint32)(ob  + 0.5f));
+}
+
+/* Exact signed distance to rounded rectangle centered at (cx, cy) */
+static inline float sdf_rrect(float px, float py, float cx, float cy,
+                              float hw, float hh, float rad)
+{
+    float qx = fabsf(px - cx) - (hw - rad);
+    float qy = fabsf(py - cy) - (hh - rad);
+    float ox = qx > 0.0f ? qx : 0.0f;
+    float oy = qy > 0.0f ? qy : 0.0f;
+    float inside = qx > qy ? qx : qy;
+    if (inside > 0.0f) inside = 0.0f;
+    return sqrtf(ox * ox + oy * oy) + inside - rad;
+}
+
+/* Fill anti-aliased rounded rect with vertical gradient */
+static void surf_fill_rrect_grad(SDL_Surface *s, float x, float y, float w, float h,
+                                 float rad, SDL_Color top, SDL_Color bot)
+{
+    if (rad > h * 0.5f) rad = h * 0.5f;
+    if (rad > w * 0.5f) rad = w * 0.5f;
+    float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    float hw = w * 0.5f, hh = h * 0.5f;
+    int x0 = (int)floorf(x - 1.0f), x1 = (int)ceilf(x + w + 1.0f);
+    int y0 = (int)floorf(y - 1.0f), y1 = (int)ceilf(y + h + 1.0f);
+    if (x0 < 0) x0 = 0; if (x1 >= s->w) x1 = s->w - 1;
+    if (y0 < 0) y0 = 0; if (y1 >= s->h) y1 = s->h - 1;
+    for (int py = y0; py <= y1; py++) {
+        float t = clampf(((py + 0.5f) - y) / (h > 1.0f ? h : 1.0f), 0.0f, 1.0f);
+        Uint8 r = clamp_u8((int)(top.r + (bot.r - top.r) * t + 0.5f));
+        Uint8 g = clamp_u8((int)(top.g + (bot.g - top.g) * t + 0.5f));
+        Uint8 b = clamp_u8((int)(top.b + (bot.b - top.b) * t + 0.5f));
+        float ba = (top.a + (bot.a - top.a) * t) / 255.0f;
+        for (int px = x0; px <= x1; px++) {
+            float d = sdf_rrect(px + 0.5f, py + 0.5f, cx, cy, hw, hh, rad);
+            float cov = clampf(0.5f - d, 0.0f, 1.0f);
+            if (cov > 0.0f)
+                surf_blend_px(s, px, py, r, g, b, cov * ba);
         }
-        SDL_RenderDrawLine(renderer, x0, y + row, x1, y + row);
     }
+}
+
+/* Stroke anti-aliased rounded rect border */
+static void surf_stroke_rrect(SDL_Surface *s, float x, float y, float w, float h,
+                              float rad, float thick, SDL_Color clr)
+{
+    if (rad > h * 0.5f) rad = h * 0.5f;
+    if (rad > w * 0.5f) rad = w * 0.5f;
+    float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    float hw = w * 0.5f, hh = h * 0.5f;
+    float half_t = thick * 0.5f;
+    int x0 = (int)floorf(x - thick - 1.0f), x1 = (int)ceilf(x + w + thick + 1.0f);
+    int y0 = (int)floorf(y - thick - 1.0f), y1 = (int)ceilf(y + h + thick + 1.0f);
+    if (x0 < 0) x0 = 0; if (x1 >= s->w) x1 = s->w - 1;
+    if (y0 < 0) y0 = 0; if (y1 >= s->h) y1 = s->h - 1;
+    float ca = clr.a / 255.0f;
+    for (int py = y0; py <= y1; py++) {
+        for (int px = x0; px <= x1; px++) {
+            float d = fabsf(sdf_rrect(px + 0.5f, py + 0.5f, cx, cy, hw, hh, rad)) - half_t;
+            float cov = clampf(0.5f - d, 0.0f, 1.0f);
+            if (cov > 0.0f)
+                surf_blend_px(s, px, py, clr.r, clr.g, clr.b, cov * ca);
+        }
+    }
+}
+
+/* Anti-aliased line segment with rounded caps */
+static void surf_draw_seg(SDL_Surface *s, float x0, float y0, float x1, float y1,
+                          float radius, SDL_Color clr)
+{
+    float vx = x1 - x0, vy = y1 - y0;
+    float vlen2 = vx * vx + vy * vy;
+    int minx = (int)floorf((x0 < x1 ? x0 : x1) - radius - 1.5f);
+    int maxx = (int)ceilf((x0 > x1 ? x0 : x1) + radius + 1.5f);
+    int miny = (int)floorf((y0 < y1 ? y0 : y1) - radius - 1.5f);
+    int maxy = (int)ceilf((y0 > y1 ? y0 : y1) + radius + 1.5f);
+    if (minx < 0) minx = 0; if (maxx >= s->w) maxx = s->w - 1;
+    if (miny < 0) miny = 0; if (maxy >= s->h) maxy = s->h - 1;
+    float ca = clr.a / 255.0f;
+    for (int py = miny; py <= maxy; py++) {
+        for (int px = minx; px <= maxx; px++) {
+            float wx = (px + 0.5f) - x0;
+            float wy = (py + 0.5f) - y0;
+            float t = vlen2 > 1e-6f ? clampf((wx * vx + wy * vy) / vlen2, 0.0f, 1.0f) : 0.0f;
+            float dx = wx - vx * t, dy = wy - vy * t;
+            float d = sqrtf(dx * dx + dy * dy) - radius;
+            float cov = clampf(0.5f - d, 0.0f, 1.0f);
+            if (cov > 0.0f)
+                surf_blend_px(s, px, py, clr.r, clr.g, clr.b, cov * ca);
+        }
+    }
+}
+
+/* Anti-aliased filled triangle via signed edge distances */
+static void surf_fill_tri(SDL_Surface *s,
+                          float ax, float ay, float bx, float by, float cx, float cy,
+                          SDL_Color clr)
+{
+    /* Ensure counter-clockwise orientation so inside distances are negative */
+    float cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (cross < 0.0f) {
+        float tx = bx, ty = by; bx = cx; by = cy; cx = tx; cy = ty;
+    }
+    float ex[3] = { bx - ax, cx - bx, ax - cx };
+    float ey[3] = { by - ay, cy - by, ay - cy };
+    float ox[3] = { ax, bx, cx };
+    float oy[3] = { ay, by, cy };
+    float elen[3];
+    for (int k = 0; k < 3; k++)
+        elen[k] = sqrtf(ex[k] * ex[k] + ey[k] * ey[k]);
+
+    float minxf = ax < bx ? ax : bx; if (cx < minxf) minxf = cx;
+    float maxxf = ax > bx ? ax : bx; if (cx > maxxf) maxxf = cx;
+    float minyf = ay < by ? ay : by; if (cy < minyf) minyf = cy;
+    float maxyf = ay > by ? ay : by; if (cy > maxyf) maxyf = cy;
+    int x0 = (int)floorf(minxf - 1.5f), x1 = (int)ceilf(maxxf + 1.5f);
+    int y0 = (int)floorf(minyf - 1.5f), y1 = (int)ceilf(maxyf + 1.5f);
+    if (x0 < 0) x0 = 0; if (x1 >= s->w) x1 = s->w - 1;
+    if (y0 < 0) y0 = 0; if (y1 >= s->h) y1 = s->h - 1;
+    float ca = clr.a / 255.0f;
+    for (int py = y0; py <= y1; py++) {
+        for (int px = x0; px <= x1; px++) {
+            float dmax = -1e9f;
+            for (int k = 0; k < 3; k++) {
+                float d = -((ex[k] * ((py + 0.5f) - oy[k]) - ey[k] * ((px + 0.5f) - ox[k])) / elen[k]);
+                if (d > dmax) dmax = d;
+            }
+            float cov = clampf(0.5f - dmax, 0.0f, 1.0f);
+            if (cov > 0.0f)
+                surf_blend_px(s, px, py, clr.r, clr.g, clr.b, cov * ca);
+        }
+    }
+}
+
+/* Blit TTF text onto an ARGB8888 surface centered at (cx, cy) */
+static void surf_draw_text_centered(SDL_Surface *dst, TTF_Font *font,
+                                    const char *text, SDL_Color color,
+                                    int cx, int cy, int max_w)
+{
+    SDL_Surface *s;
+    if (!font || !text || !text[0]) return;
+    s = TTF_RenderUTF8_Blended(font, text, color);
+    if (!s) return;
+    SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND);
+    int tw = s->w, th = s->h;
+    if (max_w > 0 && tw > max_w) {
+        th = th * max_w / tw;
+        tw = max_w;
+        SDL_Rect dr = { cx - tw / 2, cy - th / 2, tw, th };
+        SDL_BlitScaled(s, NULL, dst, &dr);
+    } else {
+        SDL_Rect dr = { cx - tw / 2, cy - th / 2, tw, th };
+        SDL_BlitSurface(s, NULL, dst, &dr);
+    }
+    SDL_FreeSurface(s);
+}
+
+static void surf_draw_text_left(SDL_Surface *dst, TTF_Font *font,
+                                const char *text, SDL_Color color,
+                                int x, int cy)
+{
+    SDL_Surface *s;
+    if (!font || !text || !text[0]) return;
+    s = TTF_RenderUTF8_Blended(font, text, color);
+    if (!s) return;
+    SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND);
+    SDL_Rect dr = { x, cy - s->h / 2, s->w, s->h };
+    SDL_BlitSurface(s, NULL, dst, &dr);
+    SDL_FreeSurface(s);
+}
+
+static void surf_draw_text_right(SDL_Surface *dst, TTF_Font *font,
+                                 const char *text, SDL_Color color,
+                                 int x, int cy)
+{
+    SDL_Surface *s;
+    if (!font || !text || !text[0]) return;
+    s = TTF_RenderUTF8_Blended(font, text, color);
+    if (!s) return;
+    SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND);
+    SDL_Rect dr = { x - s->w, cy - s->h / 2, s->w, s->h };
+    SDL_BlitSurface(s, NULL, dst, &dr);
+    SDL_FreeSurface(s);
+}
+
+/* Draw a filled rounded rectangle using SDF coverage (for overlays) */
+static void draw_rounded_card(SDL_Renderer *renderer, int x, int y, int w, int h,
+                              int rad, SDL_Color fill, SDL_Color border)
+{
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w + 4, h + 4, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!s) return;
+    SDL_FillRect(s, NULL, 0);
+    SDL_Color f2 = {
+        clamp_u8((int)fill.r - 8),
+        clamp_u8((int)fill.g - 8),
+        clamp_u8((int)fill.b - 8),
+        fill.a
+    };
+    surf_fill_rrect_grad(s, 2.0f, 2.0f, (float)w, (float)h, (float)rad, fill, f2);
+    surf_stroke_rrect(s, 2.0f, 2.0f, (float)w, (float)h, (float)rad, 1.5f, border);
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, s);
+    SDL_FreeSurface(s);
+    if (!tex) return;
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_Rect dst = { x - 2, y - 2, w + 4, h + 4 };
+    SDL_RenderCopy(renderer, tex, NULL, &dst);
+    SDL_DestroyTexture(tex);
 }
 
 /* Draw text centered in a rectangle */
@@ -731,11 +1002,10 @@ static void draw_text_right(SDL_Renderer *renderer, TTF_Font *font,
  * Shift labels (the purple/teal text above the keys)
  * ------------------------------------------------------------------ */
 
-#define LABEL_SIZE_MAX 16   /* the largest size tried for shift labels */
-#define LABEL_SIZE_MIN 11
-#define LABEL_GAP       6   /* between a left and a right label */
-#define LABEL_SQUEEZE 108   /* a label may be narrowed to 100/108 of its width
-                             * (invisible) before all labels go down a size */
+#define LABEL_SIZE_MAX 13   /* the largest size tried for shift labels */
+#define LABEL_SIZE_MIN  9
+#define LABEL_GAP       5   /* between a left and a right label */
+#define LABEL_SQUEEZE 110   /* a label may be narrowed slightly before stepping down */
 
 /* Decode one UTF-8 character at *p, advancing *p. */
 static Uint32 utf8_next(const char **p)
@@ -852,52 +1122,77 @@ static void draw_label(SDL_Renderer *renderer, const char *text, SDL_Color color
     SDL_DestroyTexture(tex);
 }
 
-/* Room for a key's shift labels: the key plus the gaps to its neighbours. */
-static int label_region(int sw)
+/* Draw a label onto an ARGB8888 surface with its left edge (align < 0),
+ * centre (0) or right edge (> 0) at x, runs sharing one baseline. */
+static void surf_draw_label(SDL_Surface *dst, const char *text, SDL_Color color,
+                            int x, int cy, int align, int max_w)
 {
-    return sw + (14 * SC_NUM) / SC_DEN - 4;
+    struct label_metrics m = { 0, 0, 0 };
+    if (!text || !text[0] || label_runs(text, measure_run, &m) == 0 || m.w <= 0) return;
+    int h = m.ascent + m.below;
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, m.w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!surf) return;
+    SDL_FillRect(surf, NULL, 0);
+    struct label_paint lp = { surf, 0, m.ascent, color };
+    label_runs(text, paint_run, &lp);
+    SDL_SetSurfaceBlendMode(surf, SDL_BLENDMODE_BLEND);
+    int tw = m.w;
+    if (max_w > 0 && tw > max_w) tw = max_w;
+    SDL_Rect r = { align < 0 ? x : align > 0 ? x - tw : x - tw / 2, cy - h / 2, tw, h };
+    if (tw != m.w)
+        SDL_BlitScaled(surf, NULL, dst, &r);
+    else
+        SDL_BlitSurface(surf, NULL, dst, &r);
+    SDL_FreeSurface(surf);
+}
+
+/* Room for a key's shift labels: the key plus half the gap on each side. */
+static int label_region(int btn_idx, int sw)
+{
+    if (btn_idx == 24) return sw + 6;              /* double-wide ENTER */
+    if (btn_idx >= 29 && ((btn_idx - 29) % 5) == 0)
+        return sw + 14;                            /* shift column has wider right gap */
+    return sw + 10;
 }
 
 /* 1 if a key's labels fit its region at the current label size. */
-static int labels_fit(const char *ltxt, const char *rtxt, int sw)
+static int labels_fit(int btn_idx, const char *ltxt, const char *rtxt, int sw)
 {
     int wl = label_width(ltxt), wr = label_width(rtxt);
-    int room = label_region(sw) * LABEL_SQUEEZE / 100;
+    int room = label_region(btn_idx, sw) * LABEL_SQUEEZE / 100;
     if (ltxt && rtxt) return wl + LABEL_GAP + wr <= room;
     return (ltxt ? wl : wr) <= room;
 }
 
-/* Lay out a key's left- and right-shift labels like the calculator's
- * faceplate: left label against the key's left edge, right label against
- * its right edge. A pair wider than the key is centred over it and uses
- * the gaps to the neighbouring keys; only past that is it narrowed. */
-static void draw_shift_labels(SDL_Renderer *renderer, const char *ltxt, const char *rtxt,
-                              int sx, int sw, int cy)
+/* Lay out a key's left- and right-shift labels on the faceplate surface. */
+static void surf_draw_shift_labels(SDL_Surface *dst, int btn_idx,
+                                   const char *ltxt, const char *rtxt,
+                                   int sx, int sw, int cy)
 {
-    int region = label_region(sw);
+    int region = label_region(btn_idx, sw);
     int cx = sx + sw / 2;
     int wl = label_width(ltxt), wr = label_width(rtxt);
 
     if (ltxt && rtxt) {
         int total = wl + LABEL_GAP + wr;
         if (total <= sw) {
-            draw_label(renderer, ltxt, clr_lshift, sx, cy, -1, 0);
-            draw_label(renderer, rtxt, clr_rshift, sx + sw, cy, 1, 0);
+            surf_draw_label(dst, ltxt, clr_lshift, sx, cy, -1, 0);
+            surf_draw_label(dst, rtxt, clr_rshift, sx + sw, cy, 1, 0);
             return;
         }
         int maxl = wl, maxr = wr;
-        if (total > region) {                       /* narrow both, in proportion */
+        if (total > region) {
             maxl = (region - LABEL_GAP) * wl / (wl + wr);
             maxr = region - LABEL_GAP - maxl;
             total = region;
         }
         int x0 = cx - total / 2;
-        draw_label(renderer, ltxt, clr_lshift, x0, cy, -1, maxl);
-        draw_label(renderer, rtxt, clr_rshift, x0 + total, cy, 1, maxr);
+        surf_draw_label(dst, ltxt, clr_lshift, x0, cy, -1, maxl);
+        surf_draw_label(dst, rtxt, clr_rshift, x0 + total, cy, 1, maxr);
     } else if (ltxt) {
-        draw_label(renderer, ltxt, clr_lshift, cx, cy, 0, region);
+        surf_draw_label(dst, ltxt, clr_lshift, cx, cy, 0, region);
     } else if (rtxt) {
-        draw_label(renderer, rtxt, clr_rshift, cx, cy, 0, region);
+        surf_draw_label(dst, rtxt, clr_rshift, cx, cy, 0, region);
     }
 }
 
@@ -905,216 +1200,533 @@ static void draw_shift_labels(SDL_Renderer *renderer, const char *ltxt, const ch
 static int all_labels_fit(void)
 {
     for (int i = 0; i <= 48; i++) {
+        SDL_Rect r;
+        button_rect(i, &r);
         char lbuf[32], rbuf[32];
         const char *l = is_printable_label(buttons[i].left)
             ? trim_label(translate_hp48_label(buttons[i].left), lbuf, sizeof(lbuf)) : NULL;
-        const char *r = is_printable_label(buttons[i].right)
+        const char *rtxt = is_printable_label(buttons[i].right)
             ? trim_label(translate_hp48_label(buttons[i].right), rbuf, sizeof(rbuf)) : NULL;
-        if ((l || r) && !labels_fit(l, r, btn_screen_w(buttons[i].w)))
+        if ((l || rtxt) && !labels_fit(i, l, rtxt, r.w))
             return 0;
     }
     return 1;
 }
 
+/* ------------------------------------------------------------------
+ * One-time texture builders: faceplate, 3D keycaps, LCD overlay,
+ * and original x48 hardware annunciators.
+ * ------------------------------------------------------------------ */
+
+static SDL_Texture *build_xbm_texture(SDL_Renderer *renderer,
+                                      const unsigned char *bits, int w, int h,
+                                      SDL_Color color)
+{
+    int scale = 2; /* crisp 30x24 logical icon from 15x12 hardware bitmap */
+    int bpr = (w + 7) / 8;
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w * scale, h * scale,
+                                                    32, SDL_PIXELFORMAT_ARGB8888);
+    if (!s) return NULL;
+    SDL_FillRect(s, NULL, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            if (bits[y * bpr + (x >> 3)] & (1 << (x & 7))) {
+                for (int dy = 0; dy < scale; dy++) {
+                    for (int dx = 0; dx < scale; dx++) {
+                        surf_blend_px(s, x * scale + dx, y * scale + dy,
+                                      color.r, color.g, color.b, color.a / 255.0f);
+                    }
+                }
+            }
+        }
+    }
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, s);
+    SDL_FreeSurface(s);
+    if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    return tex;
+}
+
+static SDL_Texture *build_button_texture(SDL_Renderer *renderer, int i, int pressed)
+{
+    SDL_Rect r;
+    button_rect(i, &r);
+    int pad = 2;
+    int W = r.w + pad * 2, H = r.h + pad * 2;
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!s) return NULL;
+    SDL_FillRect(s, NULL, 0);
+
+    float fx = (float)pad, fy = (float)pad + (pressed ? 2.0f : 0.0f);
+    float fw = (float)r.w, fh = (float)r.h - (pressed ? 2.0f : 0.0f);
+    float rad = (i < 6) ? 4.0f : 5.0f;
+    float skirt = (i < 6) ? (pressed ? 1.0f : 2.5f) : (pressed ? 1.0f : 4.0f);
+
+    /* Authentic HP 48GX keycap palettes */
+    SDL_Color top, bot, base, rim, fg;
+    if (i < 6) {
+        /* Soft menu keys A-F: light cool-gray / platinum */
+        top  = (SDL_Color){ 194, 200, 204, 255 };
+        bot  = (SDL_Color){ 152, 160, 164, 255 };
+        base = (SDL_Color){  94, 102, 106, 255 };
+        rim  = (SDL_Color){ 230, 234, 236,  95 };
+        fg   = (SDL_Color){  30,  34,  36, 255 };
+    } else if (i == 34) {
+        /* Left shift: solid HP 48GX purple */
+        top  = (SDL_Color){ 146,  96, 174, 255 };
+        bot  = (SDL_Color){ 108,  62, 134, 255 };
+        base = (SDL_Color){  62,  34,  80, 255 };
+        rim  = (SDL_Color){ 220, 186, 240,  85 };
+        fg   = (SDL_Color){ 246, 244, 248, 255 };
+    } else if (i == 39) {
+        /* Right shift: solid HP 48GX teal-green */
+        top  = (SDL_Color){  66, 158, 146, 255 };
+        bot  = (SDL_Color){  38, 118, 108, 255 };
+        base = (SDL_Color){  20,  68,  62, 255 };
+        rim  = (SDL_Color){ 168, 236, 226,  85 };
+        fg   = (SDL_Color){ 242, 248, 247, 255 };
+    } else if (i == 44) {
+        /* ON key: deep slate-green charcoal */
+        top  = (SDL_Color){  42,  56,  52, 255 };
+        bot  = (SDL_Color){  26,  35,  32, 255 };
+        base = (SDL_Color){  12,  16,  15, 255 };
+        rim  = (SDL_Color){ 110, 150, 140,  60 };
+        fg   = (SDL_Color){ 232, 238, 236, 255 };
+    } else if (i >= 29) {
+        /* Lower keypad: slightly richer satin charcoal */
+        top  = (SDL_Color){  46,  52,  57, 255 };
+        bot  = (SDL_Color){  27,  31,  35, 255 };
+        base = (SDL_Color){  12,  14,  16, 255 };
+        rim  = (SDL_Color){ 140, 152, 160,  58 };
+        fg   = (SDL_Color){ 238, 242, 244, 255 };
+    } else {
+        /* Upper scientific/function keys: dark charcoal-slate */
+        top  = (SDL_Color){  42,  47,  52, 255 };
+        bot  = (SDL_Color){  24,  28,  32, 255 };
+        base = (SDL_Color){  11,  13,  15, 255 };
+        rim  = (SDL_Color){ 135, 146, 154,  52 };
+        fg   = (SDL_Color){ 232, 236, 238, 255 };
+    }
+
+    if (pressed) {
+        top.r = clamp_u8((int)top.r - 12); top.g = clamp_u8((int)top.g - 12); top.b = clamp_u8((int)top.b - 12);
+        bot.r = clamp_u8((int)bot.r -  8); bot.g = clamp_u8((int)bot.g -  8); bot.b = clamp_u8((int)bot.b -  8);
+        rim.a = (Uint8)(rim.a / 2);
+    }
+
+    /* Keycap lower skirt / bevel body */
+    surf_fill_rrect_grad(s, fx, fy, fw, fh, rad, base, base);
+    /* Slightly inset raised top face */
+    float face_inset = 1.0f;
+    float face_h = fh - skirt;
+    if (face_h < 4.0f) face_h = 4.0f;
+    surf_fill_rrect_grad(s, fx + face_inset, fy + 0.5f,
+                         fw - face_inset * 2.0f, face_h,
+                         rad > 1.0f ? rad - 1.0f : rad, top, bot);
+    /* Subtle 1px top catchlight along upper face edge */
+    int hx0 = (int)(fx + rad + 1.0f), hx1 = (int)(fx + fw - rad - 1.0f);
+    int hy = (int)(fy + 1.0f);
+    for (int px = hx0; px <= hx1; px++)
+        surf_blend_px(s, px, hy, rim.r, rim.g, rim.b, rim.a / 255.0f);
+    /* Hairline edge definition around keycap */
+    surf_stroke_rrect(s, fx + 0.5f, fy + 0.5f, fw - 1.0f, fh - 1.0f, rad, 1.0f,
+                      (SDL_Color){ 8, 10, 12, 130 });
+
+    /* Center of the raised top face (for crisp legend placement) */
+    float cx = fx + fw * 0.5f;
+    float cy = fy + 0.5f + face_h * 0.5f;
+
+    /* Button face legend / vector glyph */
+    const char *lbl = btn_labels[i];
+    if (i < 6) {
+        /* Soft menu keys are blank sculpted caps */
+    } else if (i == 10) {
+        /* UP arrow ▲ */
+        surf_fill_tri(s, cx, cy - 5.2f, cx - 6.0f, cy + 4.4f, cx + 6.0f, cy + 4.4f, fg);
+    } else if (i == 15) {
+        /* LEFT arrow ◀ */
+        surf_fill_tri(s, cx - 5.4f, cy, cx + 4.4f, cy - 5.8f, cx + 4.4f, cy + 5.8f, fg);
+    } else if (i == 16) {
+        /* DOWN arrow ▼ */
+        surf_fill_tri(s, cx, cy + 5.2f, cx - 6.0f, cy - 4.4f, cx + 6.0f, cy - 4.4f, fg);
+    } else if (i == 17) {
+        /* RIGHT arrow ▶ */
+        surf_fill_tri(s, cx + 5.4f, cy, cx - 4.4f, cy - 5.8f, cx - 4.4f, cy + 5.8f, fg);
+    } else if (i == 21) {
+        /* Crisp thick radical √x (not stretched across whole key) */
+        surf_draw_seg(s, cx - 10.5f, cy + 0.8f, cx - 8.2f, cy - 0.5f, 1.05f, fg);
+        surf_draw_seg(s, cx - 8.2f,  cy - 0.5f, cx - 4.5f, cy + 5.8f, 1.15f, fg);
+        surf_draw_seg(s, cx - 4.5f,  cy + 5.8f, cx + 1.0f, cy - 5.6f, 1.15f, fg);
+        surf_draw_seg(s, cx + 1.0f,  cy - 5.6f, cx + 10.5f, cy - 5.6f, 1.05f, fg);
+    } else if (i == 22) {
+        /* y^x with crisp smaller superscript x */
+        surf_draw_text_centered(s, font_btn, "y", fg, (int)(cx - 4.0f), (int)(cy + 1.5f), 0);
+        surf_draw_text_centered(s, font_btn_sup ? font_btn_sup : font_btn_sm,
+                                "x", fg, (int)(cx + 4.5f), (int)(cy - 4.0f), 0);
+    } else if (i == 28) {
+        /* Bold crisp backspace arrow ← */
+        surf_draw_seg(s, cx - 8.0f, cy, cx + 9.0f, cy, 1.25f, fg);
+        surf_draw_seg(s, cx - 8.5f, cy, cx - 2.0f, cy - 4.8f, 1.2f, fg);
+        surf_draw_seg(s, cx - 8.5f, cy, cx - 2.0f, cy + 4.8f, 1.2f, fg);
+    } else if (i == 29) {
+        /* Greek lowercase alpha α (pick a font that actually provides U+03B1) */
+        TTF_Font *fa = NULL;
+        if (font_btn_sym && TTF_GlyphIsProvided32(font_btn_sym, 0x03B1))
+            fa = font_btn_sym;
+        else if (font_btn_op && TTF_GlyphIsProvided32(font_btn_op, 0x03B1))
+            fa = font_btn_op;
+        else if (font_btn_lg && TTF_GlyphIsProvided32(font_btn_lg, 0x03B1))
+            fa = font_btn_lg;
+        else
+            fa = font_btn;
+        surf_draw_text_centered(s, fa, "\xce\xb1", fg, (int)cx, (int)(cy - 1.0f), r.w - 8);
+    } else if (i == 34) {
+        /* HP 48GX left-shift bent arrow ↰ (pointing up-left) */
+        surf_draw_seg(s, cx + 8.0f, cy + 5.0f, cx + 8.0f, cy - 1.5f, 1.8f, fg);
+        surf_draw_seg(s, cx + 8.0f, cy - 1.5f, cx - 3.5f, cy - 1.5f, 1.8f, fg);
+        surf_fill_tri(s, cx - 10.5f, cy - 1.5f, cx - 2.0f, cy - 7.8f, cx - 2.0f, cy + 4.8f, fg);
+    } else if (i == 39) {
+        /* HP 48GX right-shift bent arrow ↱ (pointing up-right) */
+        surf_draw_seg(s, cx - 8.0f, cy + 5.0f, cx - 8.0f, cy - 1.5f, 1.8f, fg);
+        surf_draw_seg(s, cx - 8.0f, cy - 1.5f, cx + 3.5f, cy - 1.5f, 1.8f, fg);
+        surf_fill_tri(s, cx + 10.5f, cy - 1.5f, cx + 2.0f, cy - 7.8f, cx + 2.0f, cy + 4.8f, fg);
+    } else if (lbl[0]) {
+        TTF_Font *f = font_btn;
+        if (i == 33 || i == 38 || i == 43 || i == 48)
+            f = font_btn_op ? font_btn_op : font_btn_lg;
+        else if (buttons[i].font_size == 1 && font_btn_lg)
+            f = font_btn_lg;
+        else if (i == 24 || i == 44)
+            f = font_btn_sm ? font_btn_sm : font_btn;
+        surf_draw_text_centered(s, f, lbl, fg, (int)cx, (int)cy, r.w - 6);
+    }
+
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, s);
+    SDL_FreeSurface(s);
+    if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    return tex;
+}
+
+static SDL_Texture *build_lcd_overlay(SDL_Renderer *renderer)
+{
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, LCD_SW, LCD_SH, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!s) return NULL;
+    SDL_FillRect(s, NULL, 0);
+
+    /* Very subtle dot-matrix grid inside the 131x64 active area (3x3 cells) */
+    for (int y = ANN_H; y < LCD_SH; y++) {
+        int gy = (y - ANN_H) % LCD_SCALE;
+        for (int x = 0; x < LCD_SW; x++) {
+            int gx = x % LCD_SCALE;
+            if (gx == 0 || gy == 0)
+                surf_blend_px(s, x, y, 20, 28, 14, 0.055f);
+        }
+    }
+
+    /* Recessed glass inner shadow along top and left edges */
+    for (int d = 0; d < 7; d++) {
+        float a = (7 - d) * 0.055f;
+        for (int x = 0; x < LCD_SW; x++)
+            surf_blend_px(s, x, d, 0, 0, 0, a);
+        for (int y = 0; y < LCD_SH; y++)
+            surf_blend_px(s, d, y, 0, 0, 0, a * 0.78f);
+    }
+    /* Hairline bottom/right inner highlight */
+    for (int x = 0; x < LCD_SW; x++)
+        surf_blend_px(s, x, LCD_SH - 1, 255, 255, 240, 0.14f);
+    for (int y = 0; y < LCD_SH; y++)
+        surf_blend_px(s, LCD_SW - 1, y, 255, 255, 240, 0.10f);
+
+    /* Faint angled reflective sheen across top-left glass */
+    for (int y = 0; y < LCD_SH / 2; y++) {
+        for (int x = 0; x < LCD_SW; x++) {
+            float v = (x * 0.35f + y) / (float)(LCD_SH * 0.9f);
+            if (v < 0.75f)
+                surf_blend_px(s, x, y, 250, 255, 232, (0.75f - v) * 0.045f);
+        }
+    }
+
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, s);
+    SDL_FreeSurface(s);
+    if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    return tex;
+}
+
+static SDL_Texture *build_faceplate(SDL_Renderer *renderer)
+{
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, WIN_W, WIN_H, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!s) return NULL;
+    SDL_FillRect(s, NULL, 0);
+
+    /* Outer dark edge backing */
+    SDL_Color edge_bg = { 20, 24, 26, 255 };
+    surf_fill_rrect_grad(s, 0.0f, 0.0f, (float)WIN_W, (float)WIN_H, 0.0f, edge_bg, edge_bg);
+
+    /* Molded dark blue-slate/charcoal HP 48GX chassis */
+    SDL_Color body_top = { 54, 61, 64, 255 };
+    SDL_Color body_bot = { 36, 41, 44, 255 };
+    surf_fill_rrect_grad(s, 4.0f, 4.0f, (float)(WIN_W - 8), (float)(WIN_H - 8), 16.0f,
+                         body_top, body_bot);
+    surf_stroke_rrect(s, 4.5f, 4.5f, (float)(WIN_W - 9), (float)(WIN_H - 9), 15.5f, 1.2f,
+                      (SDL_Color){ 96, 106, 112, 95 });
+    surf_stroke_rrect(s, 5.5f, 5.5f, (float)(WIN_W - 11), (float)(WIN_H - 11), 14.5f, 1.0f,
+                      (SDL_Color){ 16, 19, 21, 130 });
+
+    /* Subtle matte plastic texture grain (deterministic PRNG) */
+    unsigned int seed = 0x484758u;
+    for (int y = 6; y < WIN_H - 6; y++) {
+        Uint32 *row = (Uint32 *)((Uint8 *)s->pixels + y * s->pitch);
+        for (int x = 6; x < WIN_W - 6; x++) {
+            seed = seed * 1664525u + 1013904223u;
+            int n = (int)((seed >> 24) & 3) - 1; /* -1..+2 */
+            Uint32 p = row[x];
+            Uint8 r = clamp_u8((int)((p >> 16) & 0xFF) + n);
+            Uint8 g = clamp_u8((int)((p >>  8) & 0xFF) + n);
+            Uint8 b = clamp_u8((int)((p      ) & 0xFF) + n);
+            row[x] = (0xFFu << 24) | ((Uint32)r << 16) | ((Uint32)g << 8) | b;
+        }
+    }
+
+    /* ---- HP 48GX-style header brand plate ---- */
+    {
+        /* Metallic-silver rounded badge containing "MAC" */
+        surf_fill_rrect_grad(s, 36.0f, 20.0f, 44.0f, 28.0f, 6.0f,
+                             (SDL_Color){ 214, 222, 226, 255 },
+                             (SDL_Color){ 160, 170, 176, 255 });
+        surf_stroke_rrect(s, 36.5f, 20.5f, 43.0f, 27.0f, 5.5f, 1.0f,
+                          (SDL_Color){ 20, 24, 26, 120 });
+        surf_draw_text_centered(s, font_brand_sm ? font_brand_sm : font_btn_sm,
+                                "MAC", (SDL_Color){ 28, 34, 38, 255 }, 58, 34, 0);
+
+        /* Bold platinum "48GX" title next to badge */
+        surf_draw_text_left(s, font_brand ? font_brand : font_title,
+                            "48GX", (SDL_Color){ 226, 232, 236, 255 }, 88, 34);
+
+        /* Subtle right-side hardware spec micro-legend */
+        surf_draw_text_right(s, font_brand_sm ? font_brand_sm : font_alpha,
+                             "RPN  \xc2\xb7  128K RAM",
+                             (SDL_Color){ 152, 166, 172, 255 }, LCD_X + LCD_SW, 31);
+
+        /* Classic dual purple + teal HP 48GX hairline accent */
+        for (int x = LCD_X + LCD_SW - 104; x < LCD_X + LCD_SW - 52; x++) {
+            surf_blend_px(s, x, 42, 186, 134, 224, 0.85f);
+            surf_blend_px(s, x, 43, 186, 134, 224, 0.55f);
+        }
+        for (int x = LCD_X + LCD_SW - 50; x < LCD_X + LCD_SW; x++) {
+            surf_blend_px(s, x, 42, 92, 198, 182, 0.85f);
+            surf_blend_px(s, x, 43, 92, 198, 182, 0.55f);
+        }
+    }
+
+    /* ---- Recessed LCD + soft-menu bezel frame ---- */
+    {
+        float bx = 22.0f, by = 58.0f;
+        float bw = (float)(WIN_W - 44), bh = 286.0f;
+        /* Outer bezel drop/bevel rim */
+        surf_fill_rrect_grad(s, bx - 1.0f, by - 1.0f, bw + 2.0f, bh + 2.0f, 12.0f,
+                             (SDL_Color){ 18, 22, 24, 255 },
+                             (SDL_Color){ 88, 96, 102, 190 });
+        /* Main matte-black recessed bezel */
+        surf_fill_rrect_grad(s, bx, by, bw, bh, 11.0f,
+                             (SDL_Color){ 28, 32, 35, 255 },
+                             (SDL_Color){ 19, 22, 24, 255 });
+        /* Recessed glass frame step */
+        surf_fill_rrect_grad(s, (float)(LCD_X - 5), (float)(LCD_Y - 5),
+                             (float)(LCD_SW + 10), (float)(LCD_SH + 10), 6.0f,
+                             (SDL_Color){ 10, 12, 13, 255 },
+                             (SDL_Color){ 16, 18, 20, 255 });
+        /* Subtle bright lower glass edge */
+        surf_stroke_rrect(s, (float)(LCD_X - 1), (float)(LCD_Y - 1),
+                          (float)(LCD_SW + 2), (float)(LCD_SH + 2), 2.0f, 1.0f,
+                          (SDL_Color){ 72, 80, 74, 140 });
+
+        /* Soft-menu tab alignment ticks between LCD bottom & soft keys A-F */
+        for (int i = 0; i < 6; i++) {
+            SDL_Rect r;
+            button_rect(i, &r);
+            int cx = r.x + r.w / 2;
+            for (int y = LCD_Y + LCD_SH + 4; y < KEY_MENU_Y - 3; y++)
+                surf_blend_px(s, cx, y, 120, 130, 134, 0.35f);
+        }
+
+        /* Subtle lower menu lip shading */
+        for (int x = (int)bx + 10; x < (int)(bx + bw) - 10; x++) {
+            surf_blend_px(s, x, 342, 72, 80, 86, 0.45f);
+            surf_blend_px(s, x, 343, 14, 16, 18, 0.85f);
+        }
+    }
+
+    /* ---- Molded horizontal groove between scientific keys and numeric keypad ---- */
+    {
+        int gy = 574;
+        for (int x = 28; x < WIN_W - 28; x++) {
+            surf_blend_px(s, x, gy,     16, 20, 22, 0.85f);
+            surf_blend_px(s, x, gy + 1, 76, 84, 90, 0.45f);
+        }
+    }
+
+    /* ---- Recessed key wells + silkscreened faceplate legends ---- */
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        SDL_Rect r;
+        button_rect(i, &r);
+
+        /* Recessed key well shadow baked under every keycap */
+        surf_fill_rrect_grad(s, (float)(r.x - 1), (float)(r.y),
+                             (float)(r.w + 2), (float)(r.h + 3),
+                             (i < 6) ? 4.5f : 5.5f,
+                             (SDL_Color){ 8, 10, 12, 210 },
+                             (SDL_Color){ 10, 12, 14, 120 });
+
+        /* Left / Right shift legends above key (stationary on faceplate!) */
+        char lbuf[32], rbuf[32];
+        int has_left  = is_printable_label(buttons[i].left);
+        int has_right = is_printable_label(buttons[i].right);
+        const char *ltxt = has_left  ? trim_label(translate_hp48_label(buttons[i].left),  lbuf, sizeof(lbuf)) : NULL;
+        const char *rtxt = has_right ? trim_label(translate_hp48_label(buttons[i].right), rbuf, sizeof(rbuf)) : NULL;
+        if (ltxt || rtxt) {
+            /* Short punctuation/math symbols above ÷ × - + 0 . SPC have plenty
+             * of room and look much clearer at a larger, bolder size. */
+            int is_sym_key = (i == 33 || i == 38 || i == 43 ||
+                              i == 45 || i == 46 || i == 47 || i == 48);
+            TTF_Font *saved_lbl = font_label, *saved_sh = font_shift;
+            int ly = r.y - (is_sym_key ? 12 : 11);
+            if (is_sym_key && font_sym_lbl) {
+                font_label = font_sym_lbl;
+                if (font_sym_math) font_shift = font_sym_math;
+            }
+            surf_draw_shift_labels(s, i, ltxt, rtxt, r.x, r.w, ly);
+            font_label = saved_lbl;
+            font_shift = saved_sh;
+        }
+
+        /* Authentic subtle A-Z alpha letters on faceplate */
+        if (buttons[i].letter && buttons[i].letter[0] && font_alpha) {
+            if (i < 6) {
+                /* A-F sit neatly centered on the dark bezel lip below each soft key */
+                surf_draw_text_centered(s, font_alpha, buttons[i].letter, clr_alpha,
+                                        r.x + r.w / 2, r.y + r.h + 10, 0);
+            } else {
+                /* G-Z sit just to the lower-right of the keycap */
+                int ax = r.x + r.w + 3;
+                int ay = r.y + r.h - 4;
+                if (ax + 8 >= WIN_W - 6) {
+                    /* Rightmost column: tuck slightly below right edge */
+                    ax = r.x + r.w - 4;
+                    ay = r.y + r.h + 7;
+                }
+                surf_draw_text_centered(s, font_alpha, buttons[i].letter, clr_alpha,
+                                        ax + 2, ay, 0);
+            }
+        }
+
+        /* Sub-label below key (CANCEL under ON) */
+        if (buttons[i].sub && buttons[i].sub[0]) {
+            surf_draw_text_centered(s, font_alpha ? font_alpha : font_label,
+                                    buttons[i].sub, clr_sub,
+                                    r.x + r.w / 2, r.y + r.h + 13, r.w + 18);
+        }
+    }
+
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, s);
+    SDL_FreeSurface(s);
+    if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    return tex;
+}
+
+static void build_ui_textures(SDL_Renderer *renderer)
+{
+    static const struct {
+        const unsigned char *bits;
+        int w, h;
+    } ann_bmps[6] = {
+        { ann_left_bits,    ann_left_width,    ann_left_height    },
+        { ann_right_bits,   ann_right_width,   ann_right_height   },
+        { ann_alpha_bits,   ann_alpha_width,   ann_alpha_height   },
+        { ann_battery_bits, ann_battery_width, ann_battery_height },
+        { ann_busy_bits,    ann_busy_width,    ann_busy_height    },
+        { ann_io_bits,      ann_io_width,      ann_io_height      },
+    };
+    SDL_Color ann_on  = { 16, 24, 10, 245 };
+    SDL_Color ann_off = { 16, 24, 10,  16 };
+
+    tex_faceplate   = build_faceplate(renderer);
+    tex_lcd_overlay = build_lcd_overlay(renderer);
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        tex_btn_up[i] = build_button_texture(renderer, i, 0);
+        tex_btn_dn[i] = build_button_texture(renderer, i, 1);
+    }
+    for (int i = 0; i < 6; i++) {
+        tex_ann_on[i]  = build_xbm_texture(renderer, ann_bmps[i].bits, ann_bmps[i].w, ann_bmps[i].h, ann_on);
+        tex_ann_off[i] = build_xbm_texture(renderer, ann_bmps[i].bits, ann_bmps[i].w, ann_bmps[i].h, ann_off);
+    }
+}
+
+static void destroy_ui_textures(void)
+{
+    if (tex_faceplate)   { SDL_DestroyTexture(tex_faceplate);   tex_faceplate   = NULL; }
+    if (tex_lcd_overlay) { SDL_DestroyTexture(tex_lcd_overlay); tex_lcd_overlay = NULL; }
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        if (tex_btn_up[i]) { SDL_DestroyTexture(tex_btn_up[i]); tex_btn_up[i] = NULL; }
+        if (tex_btn_dn[i]) { SDL_DestroyTexture(tex_btn_dn[i]); tex_btn_dn[i] = NULL; }
+    }
+    for (int i = 0; i < 6; i++) {
+        if (tex_ann_on[i])  { SDL_DestroyTexture(tex_ann_on[i]);  tex_ann_on[i]  = NULL; }
+        if (tex_ann_off[i]) { SDL_DestroyTexture(tex_ann_off[i]); tex_ann_off[i] = NULL; }
+    }
+}
+
 static void render(SDL_Renderer *renderer, SDL_Texture *lcd_tex)
 {
-    int i;
-
-    /* --- Background: calculator body with subtle border --- */
-    SDL_SetRenderDrawColor(renderer, CLR_BODY_R - 8, CLR_BODY_G - 8, CLR_BODY_B - 8, 255);
     SDL_RenderClear(renderer);
+
+    /* 1. Cached HP 48GX faceplate (chassis, branding, bezel, wells, legends) */
+    if (tex_faceplate)
+        SDL_RenderCopy(renderer, tex_faceplate, NULL, NULL);
+
+    /* 2. Annunciator glass strip background (seamless match with active LCD) */
     {
-        /* Slightly lighter inner area */
-        SDL_Rect inner = { 4, 4, WIN_W - 8, WIN_H - 8 };
-        SDL_SetRenderDrawColor(renderer, CLR_BODY_R, CLR_BODY_G, CLR_BODY_B, 255);
-        SDL_RenderFillRect(renderer, &inner);
+        SDL_Rect hdr = { LCD_X, LCD_Y, LCD_SW, ANN_H };
+        SDL_SetRenderDrawColor(renderer, 144, 150, 112, 255);
+        SDL_RenderFillRect(renderer, &hdr);
     }
 
-    /* --- LCD bezel (layered frame for depth) --- */
-    {
-        /* Outer bezel — dark */
-        int bx = LCD_X - 6, by = LCD_Y - 6;
-        int bw = LCD_SW + 12, bh = LCD_SH + 12;
-        SDL_SetRenderDrawColor(renderer, 35, 40, 40, 255);
-        fill_rounded_rect(renderer, bx, by, bw, bh, 6);
-        /* Inner bezel — slightly lighter for depth */
-        SDL_SetRenderDrawColor(renderer, 48, 55, 55, 255);
-        fill_rounded_rect(renderer, bx+2, by+2, bw-4, bh-4, 4);
+    /* 3. Hardware annunciators (original x48 XBM icons, ghosted when off) */
+    for (int i = 0; i < 6; i++) {
+        SDL_Texture *t = ann_boolean[i] ? tex_ann_on[i] : tex_ann_off[i];
+        if (!t) continue;
+        int tw = 0, th = 0;
+        SDL_QueryTexture(t, NULL, NULL, &tw, &th);
+        int cx = LCD_X + (int)((i + 0.5) * LCD_SW / 6.0);
+        int cy = LCD_Y + ANN_H / 2;
+        SDL_Rect dst = { cx - tw / 2, cy - th / 2, tw, th };
+        SDL_RenderCopy(renderer, t, NULL, &dst);
     }
 
-    /* --- Update LCD texture only when display changed --- */
+    /* 4. Update active LCD texture only when display changed */
     if (flipable) {
-        memcpy(combined_buf,
-               disp_buf_header_short,
-               HDR_H * LCD_W * sizeof(Uint16));
-        memcpy(combined_buf + HDR_H * LCD_W,
-               disp_buf_short,
-               LCD_H * LCD_W * sizeof(Uint16));
-        SDL_UpdateTexture(lcd_tex, NULL, combined_buf, LCD_W * sizeof(Uint16));
+        SDL_UpdateTexture(lcd_tex, NULL, disp_buf_short, LCD_W * sizeof(Uint16));
         flipable = 0;
     }
 
-    /* Scale and blit LCD */
+    /* 5. Blit active 131x64 LCD at integer 3x scale (393x192) */
     {
-        SDL_Rect dst = { LCD_X, LCD_Y, LCD_SW, LCD_SH };
+        SDL_Rect dst = { LCD_X, LCD_ACT_Y, LCD_SW, LCD_ACT_H };
         SDL_RenderCopy(renderer, lcd_tex, NULL, &dst);
     }
 
-    /* --- Draw buttons --- */
-    for (i = 0; i < NUM_BUTTONS; i++) {
-        int sx = btn_to_screen_x(buttons[i].x);
-        int sy = btn_to_screen_y(buttons[i].y);
-        int sw = btn_screen_w(buttons[i].w);
-        int sh = btn_screen_h(buttons[i].h);
-        const char *lbl = btn_labels[i];
-        int pressed = buttons[i].pressed;
-
-        /* Pressed buttons shift down 2px for physical feel */
-        if (pressed) sy += 2;
-
-        /* ---- Button face color ---- */
-        if (pressed) {
-            SDL_SetRenderDrawColor(renderer, 80, 80, 90, 255);
-        } else if (i < 6) {
-            /* Menu keys A-F: light gray */
-            SDL_SetRenderDrawColor(renderer, 160, 165, 165, 255);
-        } else if (i == 44) {
-            /* ON button: very dark green-black */
-            SDL_SetRenderDrawColor(renderer, 5, 12, 8, 255);
-        } else {
-            /* All other keys: black */
-            SDL_SetRenderDrawColor(renderer, 8, 8, 10, 255);
-        }
-        {
-            int rad = (i < 6) ? 4 : 5;
-            fill_rounded_rect(renderer, sx, sy, sw, sh, rad);
-        }
-
-        /* ---- Button face label ---- */
-        if (i < 6) {
-            /* Menu keys: solid light gray, no additional decoration */
-        } else if (i == 10) {
-            /* UP arrow triangle */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            SDL_SetRenderDrawColor(renderer, 220, 220, 220, 255);
-            { int y; for (y = -5; y <= 4; y++) {
-                int hw = (y + 5) * 5 / 9;
-                SDL_RenderDrawLine(renderer, cx-hw, cy+y, cx+hw, cy+y);
-            }}
-        } else if (i == 15) {
-            /* LEFT arrow triangle */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            SDL_SetRenderDrawColor(renderer, 220, 220, 220, 255);
-            { int x; for (x = -5; x <= 4; x++) {
-                int hh = (x + 5) * 5 / 9;
-                SDL_RenderDrawLine(renderer, cx+x, cy-hh, cx+x, cy+hh);
-            }}
-        } else if (i == 16) {
-            /* DOWN arrow triangle */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            SDL_SetRenderDrawColor(renderer, 220, 220, 220, 255);
-            { int y; for (y = -4; y <= 5; y++) {
-                int hw = (5 - y) * 5 / 9;
-                SDL_RenderDrawLine(renderer, cx-hw, cy+y, cx+hw, cy+y);
-            }}
-        } else if (i == 17) {
-            /* RIGHT arrow triangle */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            SDL_SetRenderDrawColor(renderer, 220, 220, 220, 255);
-            { int x; for (x = -4; x <= 5; x++) {
-                int hh = (5 - x) * 5 / 9;
-                SDL_RenderDrawLine(renderer, cx+x, cy-hh, cx+x, cy+hh);
-            }}
-        } else if (i == 21) {
-            /* SQRT symbol */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            SDL_SetRenderDrawColor(renderer, 220, 220, 220, 255);
-            SDL_RenderDrawLine(renderer, sx+6, cy-2, sx+10, cy+6);
-            SDL_RenderDrawLine(renderer, sx+10, cy+6, sx+16, cy-6);
-            SDL_RenderDrawLine(renderer, sx+16, cy-6, sx+sw-6, cy-6);
-            (void)cx;
-        } else if (i == 28) {
-            /* Backspace arrow ← */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            SDL_SetRenderDrawColor(renderer, 220, 220, 220, 255);
-            SDL_RenderDrawLine(renderer, cx-8, cy, cx+8, cy);
-            SDL_RenderDrawLine(renderer, cx-8, cy, cx-3, cy-4);
-            SDL_RenderDrawLine(renderer, cx-8, cy, cx-3, cy+4);
-        } else if (i == 22) {
-            /* y^x with superscript x */
-            draw_text_centered(renderer, font_btn_lg, "y", clr_white,
-                               sx + sw/2 - 8, sy + sh/2 + 2, 0);
-            draw_text_centered(renderer, font_btn, "x", clr_white,
-                               sx + sw/2 + 10, sy + sh/2 - 8, 0);
-        } else if (i == 29) {
-            /* Alpha symbol α (Greek lowercase alpha, UTF-8: 0xCE 0xB1) */
-            draw_text_centered(renderer, font_btn_lg, "\xce\xb1", clr_white,
-                               sx + sw/2, sy + sh/2, sw - 4);
-        } else if (i == 34) {
-            /* Left shift: bold ← arrow in purple */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            int r;
-            SDL_SetRenderDrawColor(renderer, clr_lshift.r, clr_lshift.g, clr_lshift.b, 255);
-            /* Thick shaft */
-            for (r = -2; r <= 2; r++)
-                SDL_RenderDrawLine(renderer, cx-10, cy+r, cx+12, cy+r);
-            /* Large arrowhead */
-            { int dy; for (dy = -7; dy <= 7; dy++) {
-                int tip = (7 - (dy < 0 ? -dy : dy)) * 10 / 7;
-                SDL_RenderDrawLine(renderer, cx-10-tip, cy+dy, cx-10, cy+dy);
-            }}
-        } else if (i == 39) {
-            /* Right shift: bold → arrow in green */
-            int cx = sx + sw/2, cy = sy + sh/2;
-            int r;
-            SDL_SetRenderDrawColor(renderer, clr_rshift.r, clr_rshift.g, clr_rshift.b, 255);
-            /* Thick shaft */
-            for (r = -2; r <= 2; r++)
-                SDL_RenderDrawLine(renderer, cx-12, cy+r, cx+10, cy+r);
-            /* Large arrowhead */
-            { int dy; for (dy = -7; dy <= 7; dy++) {
-                int tip = (7 - (dy < 0 ? -dy : dy)) * 10 / 7;
-                SDL_RenderDrawLine(renderer, cx+10, cy+dy, cx+10+tip, cy+dy);
-            }}
-        } else if (lbl[0]) {
-            /* Text label on button face */
-            SDL_Color fc = clr_white;
-            TTF_Font *f = font_btn;
-            /* Number keys + operators: use large font */
-            if (buttons[i].font_size == 1 && font_btn_lg) f = font_btn_lg;
-            if (i == 33 || i == 38 || i == 43 || i == 48) f = font_btn_lg; /* ÷ × - + */
-            if (i == 24 && font_btn_sm) f = font_btn_sm; /* ENTER */
-            draw_text_centered(renderer, f, lbl, fc,
-                               sx + sw/2, sy + sh/2, sw - 4);
-        }
-
-        /* Alpha letters (A-Z) omitted — not needed with a laptop keyboard */
-
-        /* ---- Left / Right shift labels above button ---- */
-        {
-            int has_left  = is_printable_label(buttons[i].left);
-            int has_right = is_printable_label(buttons[i].right);
-            int ly = sy - 11;  /* above the button */
-            char lbuf[32], rbuf[32];
-            const char *ltxt = has_left  ? trim_label(translate_hp48_label(buttons[i].left),  lbuf, sizeof(lbuf)) : NULL;
-            const char *rtxt = has_right ? trim_label(translate_hp48_label(buttons[i].right), rbuf, sizeof(rbuf)) : NULL;
-            draw_shift_labels(renderer, ltxt, rtxt, sx, sw, ly);
-        }
-
-        /* ---- Sub label (below button, e.g. "CANCEL" under ON) ---- */
-        if (buttons[i].sub && buttons[i].sub[0]) {
-            draw_label(renderer, buttons[i].sub, clr_white, sx + sw/2, sy + sh + 10, 0, sw + 15);
-        }
+    /* 6. Subtle LCD dot-matrix grid, inner bezel shadow & glass sheen */
+    if (tex_lcd_overlay) {
+        SDL_Rect dst = { LCD_X, LCD_Y, LCD_SW, LCD_SH };
+        SDL_RenderCopy(renderer, tex_lcd_overlay, NULL, &dst);
     }
 
-    /* --- Title above LCD --- */
-    {
-#ifndef APP_VERSION
-#define APP_VERSION "dev"
-#endif
-        /* The version is in the window title and the About screen (Cmd+I). */
-        draw_text_left(renderer, font_title, "MAC48GX", clr_title,
-                       LCD_X, TITLE_H / 2, 0);
+    /* 7. Pre-rendered 3D sculpted keycaps (up / pressed) */
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        SDL_Texture *t = buttons[i].pressed ? tex_btn_dn[i] : tex_btn_up[i];
+        if (!t) continue;
+        SDL_Rect r;
+        button_rect(i, &r);
+        SDL_Rect dst = { r.x - 2, r.y - 2, r.w + 4, r.h + 4 };
+        SDL_RenderCopy(renderer, t, NULL, &dst);
     }
 
     SDL_RenderPresent(renderer);
@@ -1239,90 +1851,132 @@ int main(int argc, char **argv)
         return 1;
     }
     {
-        const char *fn = "/System/Library/Fonts/Helvetica.ttc";
-        const char *fb = "/System/Library/Fonts/HelveticaNeue.ttc";
-        /* Asana-Math from droid48 assets — has all HP-48 math symbols */
-        const char *fm = "../app/src/main/assets/Asana-Math.ttf";
-        char fm_bundle[256];
+        /* Bundled ArchivoNarrow-Bold matches classic condensed HP key legends */
+        char fa_bundle[300], fa_exe[300];
+        char fm_bundle[300], fm_exe[300];
+        snprintf(fa_bundle, sizeof(fa_bundle), "%s/../Resources/ArchivoNarrow-Bold.ttf", exe_dir);
+        snprintf(fa_exe,    sizeof(fa_exe),    "%s/ArchivoNarrow-Bold.ttf", exe_dir);
         snprintf(fm_bundle, sizeof(fm_bundle), "%s/../Resources/Asana-Math.ttf", exe_dir);
+        snprintf(fm_exe,    sizeof(fm_exe),    "%s/Asana-Math.ttf", exe_dir);
 
-        font_btn    = TTF_OpenFont(fn, 22);
-        font_btn_lg = TTF_OpenFont(fn, 30);
-        font_btn_sm = TTF_OpenFont(fn, 17);
-        font_title  = TTF_OpenFont(fb, 14);
-        /* Try Asana-Math for shift labels: bundle → local → assets */
-        /* Asana-Math: has all HP-48 math symbols (∂ ∫ Σ π ∠ → ↵ ²) */
-        font_shift  = TTF_OpenFont(fm_bundle, 16);
-        if (!font_shift) {
-            /* next to the executable: the Linux .deb's /usr/lib/mac48gx */
-            char fm_exe[300];
-            snprintf(fm_exe, sizeof(fm_exe), "%s/Asana-Math.ttf", exe_dir);
-            font_shift = TTF_OpenFont(fm_exe, 16);
+        const char *btn_fonts[] = {
+            fa_bundle,
+            fa_exe,
+            "ArchivoNarrow-Bold.ttf",
+            "../app/src/main/assets/ArchivoNarrow-Bold.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+            NULL
+        };
+        const char *fn = NULL;
+        for (int k = 0; btn_fonts[k] && !fn; k++) {
+            TTF_Font *t = TTF_OpenFont(btn_fonts[k], 15);
+            if (t) { fn = btn_fonts[k]; TTF_CloseFont(t); }
         }
-        if (!font_shift) font_shift = TTF_OpenFont("Asana-Math.ttf", 16);
-        if (!font_shift) font_shift = TTF_OpenFont(fm, 16);
-        if (!font_shift) font_shift = TTF_OpenFont(fb, 16);
-        if (!font_btn) {
-            fn = "/System/Library/Fonts/Monaco.ttf";
-            font_btn    = TTF_OpenFont(fn, 12);
-            font_btn_lg = TTF_OpenFont(fn, 16);
-            font_btn_sm = TTF_OpenFont(fn, 10);
-            if (!font_shift) font_shift = TTF_OpenFont(fn, 8);
-            font_title  = TTF_OpenFont(fn, 11);
+
+        const char *ui_fonts[] = {
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            NULL
+        };
+        const char *lf = NULL;
+        for (int k = 0; ui_fonts[k] && !lf; k++) {
+            TTF_Font *t = TTF_OpenFont(ui_fonts[k], 12);
+            if (t) { lf = ui_fonts[k]; TTF_CloseFont(t); }
         }
-        if (!font_btn) {
-            /* Not macOS (e.g. a Linux build): try common system fonts.
-             * Liberation Sans has Helvetica's metrics, so labels fit the
-             * buttons at the same sizes. */
-            static const char *other_fonts[] = {
-                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-                "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-                NULL
-            };
-            int k;
-            for (k = 0; other_fonts[k] && !font_btn; k++) {
-                fn = other_fonts[k];
-                font_btn = TTF_OpenFont(fn, 22);
-            }
-            if (font_btn) {
-                font_btn_lg = TTF_OpenFont(fn, 30);
-                font_btn_sm = TTF_OpenFont(fn, 17);
-                if (!font_title) font_title = TTF_OpenFont(fn, 14);
-                if (!font_shift) font_shift = TTF_OpenFont(fn, 16);
+
+        const char *math_fonts[] = {
+            fm_bundle,
+            fm_exe,
+            "Asana-Math.ttf",
+            "../app/src/main/assets/Asana-Math.ttf",
+            "/System/Library/Fonts/HelveticaNeue.ttc",
+            lf,
+            NULL
+        };
+        for (int k = 0; math_fonts[k] && !shift_font_path; k++) {
+            TTF_Font *t = TTF_OpenFont(math_fonts[k], 12);
+            if (t) { shift_font_path = math_fonts[k]; TTF_CloseFont(t); }
+        }
+
+        if (fn) {
+            font_btn      = TTF_OpenFont(fn, 15);
+            font_btn_lg   = TTF_OpenFont(fn, 24);
+            font_btn_op   = TTF_OpenFont(fn, 24);
+            font_btn_sm   = TTF_OpenFont(fn, 14);
+            font_btn_sup  = TTF_OpenFont(fn, 11);
+            font_brand    = TTF_OpenFont(fn, 24);
+            font_brand_sm = TTF_OpenFont(fn, 11);
+            font_title    = TTF_OpenFont(fn, 19);
+            font_alpha    = TTF_OpenFont(fn, 9);
+            if (font_brand) TTF_SetFontStyle(font_brand, TTF_STYLE_BOLD | TTF_STYLE_ITALIC);
+        }
+        if (lf) {
+            font_ui = TTF_OpenFont(lf, 13);
+            if (!font_alpha) font_alpha = TTF_OpenFont(lf, 9);
+        }
+        /* Dedicated Greek alpha / math symbol button font (ArchivoNarrow lacks α) */
+        if (shift_font_path) {
+            TTF_Font *t = TTF_OpenFont(shift_font_path, 22);
+            if (t && TTF_GlyphIsProvided32(t, 0x03B1))
+                font_btn_sym = t;
+            else if (t)
+                TTF_CloseFont(t);
+        }
+
+        /* Operator font: Liberation/Helvetica renders ÷ × - + cleanly at heavy weight */
+        const char *op_fonts[] = {
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            NULL
+        };
+        for (int k = 0; op_fonts[k]; k++) {
+            TTF_Font *t = TTF_OpenFont(op_fonts[k], 24);
+            if (t) {
+                if (font_btn_op) TTF_CloseFont(font_btn_op);
+                font_btn_op = t;
+                TTF_SetFontStyle(font_btn_op, TTF_STYLE_BOLD);
+                /* Larger bold font for punctuation/operator shift legends */
+                font_sym_lbl = TTF_OpenFont(op_fonts[k], 15);
+                if (font_sym_lbl) TTF_SetFontStyle(font_sym_lbl, TTF_STYLE_BOLD);
+                break;
             }
         }
-        {
-            /* Shift labels: a regular-weight sans-serif, like the faceplate,
-             * at the largest size where every key's labels fit side by side,
-             * so all of them share one size. */
-            static const char *label_fonts[] = {
-                "/System/Library/Fonts/Helvetica.ttc",
-                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-                NULL
-            };
-            const char *lf = NULL;
-            for (int k = 0; label_fonts[k] && !lf; k++) {
-                TTF_Font *t = TTF_OpenFont(label_fonts[k], LABEL_SIZE_MAX);
-                if (t) { lf = label_fonts[k]; TTF_CloseFont(t); }
-            }
-            for (int size = LABEL_SIZE_MAX; lf && size >= LABEL_SIZE_MIN; size--) {
+        if (shift_font_path) {
+            font_sym_math = TTF_OpenFont(shift_font_path, 18);
+            if (font_sym_math) TTF_SetFontStyle(font_sym_math, TTF_STYLE_BOLD);
+        }
+
+        /* Choose largest shift-label size where every key fits cleanly, and
+         * keep Asana-Math symbols matched to the sans-serif label height. */
+        if (lf) {
+            for (int size = LABEL_SIZE_MAX; size >= LABEL_SIZE_MIN; size--) {
                 if (font_label) TTF_CloseFont(font_label);
+                if (font_shift) TTF_CloseFont(font_shift);
                 font_label = TTF_OpenFont(lf, size);
+                font_shift = shift_font_path ? TTF_OpenFont(shift_font_path, size) : NULL;
+                label_font_size = size;
                 if (!font_label) break;
                 if (all_labels_fit()) break;
             }
         }
+        if (!font_shift && shift_font_path)
+            font_shift = TTF_OpenFont(shift_font_path, 11);
         if (!font_btn)
             fprintf(stderr, "Warning: could not load fonts\n");
-        if (font_btn)    TTF_SetFontStyle(font_btn, TTF_STYLE_BOLD);
-        if (font_btn_lg) TTF_SetFontStyle(font_btn_lg, TTF_STYLE_BOLD);
-        if (font_btn_sm) TTF_SetFontStyle(font_btn_sm, TTF_STYLE_BOLD);
-        if (font_title)  TTF_SetFontStyle(font_title, TTF_STYLE_BOLD);
+        if (font_btn)     TTF_SetFontStyle(font_btn, TTF_STYLE_BOLD);
+        if (font_btn_lg)  TTF_SetFontStyle(font_btn_lg, TTF_STYLE_BOLD);
+        if (font_btn_sm)  TTF_SetFontStyle(font_btn_sm, TTF_STYLE_BOLD);
+        if (font_btn_sup) TTF_SetFontStyle(font_btn_sup, TTF_STYLE_BOLD);
+        if (font_title)   TTF_SetFontStyle(font_title, TTF_STYLE_BOLD);
     }
 
     {
@@ -1350,15 +2004,20 @@ int main(int argc, char **argv)
     /* Map logical coordinates to the full window (fixes HiDPI/Retina) */
     SDL_RenderSetLogicalSize(renderer, WIN_W, WIN_H);
 
-    /* LCD texture — RGB565, 262 wide × 142 tall */
+    /* LCD texture — RGB565, 262 wide x 128 tall (active 131x64 doubled),
+     * kept sharp with nearest-neighbor scaling at exact 3x integer scale. */
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
     lcd_tex = SDL_CreateTexture(renderer,
                                 SDL_PIXELFORMAT_RGB565,
                                 SDL_TEXTUREACCESS_STREAMING,
-                                LCD_W, FULL_H);
+                                LCD_W, LCD_H);
     if (!lcd_tex) {
         fprintf(stderr, "SDL_CreateTexture: %s\n", SDL_GetError());
         return 1;
     }
+
+    /* Pre-render static HP 48GX faceplate, keycaps, LCD overlay & annunciators */
+    build_ui_textures(renderer);
 
     /* buttons[] array is defined in x48_sdl.c */
 
@@ -1467,7 +2126,11 @@ int main(int argc, char **argv)
 
             case SDL_KEYDOWN: {
                 SDL_Keymod mod = SDL_GetModState();
-                int cmd = (mod & KMOD_GUI);  /* Cmd key on Mac */
+#ifdef __APPLE__
+                int cmd = (mod & KMOD_GUI);
+#else
+                int cmd = (mod & (KMOD_GUI | KMOD_CTRL));
+#endif
 
                 /* Cmd+Q = quit */
                 if (cmd && ev.key.keysym.sym == SDLK_q) {
@@ -1571,94 +2234,108 @@ int main(int argc, char **argv)
 
         /* Draw overlay if active (replaces normal render) */
         if (show_keyboard_help) {
-            SDL_SetRenderDrawColor(renderer, 20, 25, 30, 255);
+            SDL_SetRenderDrawColor(renderer, 20, 24, 27, 255);
             SDL_RenderClear(renderer);
-            /* Solid dark background for readability */
-            SDL_SetRenderDrawColor(renderer, 20, 25, 30, 255);
-            SDL_Rect overlay = { 10, 10, WIN_W - 20, WIN_H - 20 };
-            fill_rounded_rect(renderer, 10, 10, WIN_W - 20, WIN_H - 20, 12);
-            /* Border */
-            SDL_SetRenderDrawColor(renderer, 100, 180, 160, 255);
-            SDL_RenderDrawRect(renderer, &overlay);
+            draw_rounded_card(renderer, 14, 14, WIN_W - 28, WIN_H - 28, 14,
+                              (SDL_Color){ 28, 34, 38, 255 },
+                              (SDL_Color){ 92, 198, 182, 220 });
 
-            SDL_Color w  = { 240, 240, 240, 255 };
-            SDL_Color g  = { 130, 220, 200, 255 };
-            SDL_Color gy = { 160, 160, 170, 255 };
-            int lx = 50, rx = WIN_W/2 + 20;
-            int y = 50;
+#ifdef __APPLE__
+            const char *modk = "Cmd";
+#else
+            const char *modk = "Ctrl";
+#endif
+            SDL_Color w  = { 236, 240, 242, 255 };
+            SDL_Color g  = { 112, 208, 190, 255 };
+            SDL_Color gy = { 164, 174, 180, 255 };
+            TTF_Font *fu = font_ui ? font_ui : font_btn_sm;
+            int lx = 40, rx = WIN_W / 2 - 12;
+            int y = 52;
+            char kb[48];
 
-            draw_text_centered(renderer, font_btn_lg, "Keyboard Shortcuts", g, WIN_W/2, y, 0); y += 45;
+            draw_text_centered(renderer, font_title ? font_title : font_btn_lg,
+                               "Keyboard Shortcuts", g, WIN_W / 2, y, 0); y += 44;
 
-            draw_text_left(renderer, font_btn_sm, "Calculator Keys", g, lx, y, 0); y += 30;
-            draw_text_left(renderer, font_btn_sm, "0 - 9  .  SPC", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Number entry", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "+  -  *  /", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Arithmetic", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Enter", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "ENTER / DUP", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Backspace", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Backspace / DROP", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Delete", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "DEL", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Escape", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "ON / CANCEL", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Arrow keys", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Cursor / navigation", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "F1 - F6", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Menu keys A - F", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "s  c  t", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "SIN  COS  TAN", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "a", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "ALPHA", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "e  /  n", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "EEX  /  +/- (negate)", gy, rx, y, 0); y += 35;
+            draw_text_left(renderer, fu, "Calculator Keys", g, lx, y, 0); y += 28;
+            draw_text_left(renderer, fu, "0 - 9  .  SPC", w, lx, y, 0);
+            draw_text_left(renderer, fu, "Number entry", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "+  -  *  /", w, lx, y, 0);
+            draw_text_left(renderer, fu, "Arithmetic", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "Enter", w, lx, y, 0);
+            draw_text_left(renderer, fu, "ENTER / DUP", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "Backspace", w, lx, y, 0);
+            draw_text_left(renderer, fu, "Backspace / DROP", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "Delete", w, lx, y, 0);
+            draw_text_left(renderer, fu, "DEL", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "Escape", w, lx, y, 0);
+            draw_text_left(renderer, fu, "ON / CANCEL", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "Arrow keys", w, lx, y, 0);
+            draw_text_left(renderer, fu, "Cursor / navigation", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "F1 - F6", w, lx, y, 0);
+            draw_text_left(renderer, fu, "Menu keys A - F", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "s  c  t", w, lx, y, 0);
+            draw_text_left(renderer, fu, "SIN  COS  TAN", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "a", w, lx, y, 0);
+            draw_text_left(renderer, fu, "ALPHA", gy, rx, y, 0); y += 25;
+            draw_text_left(renderer, fu, "e  /  n", w, lx, y, 0);
+            draw_text_left(renderer, fu, "EEX  /  +/- (negate)", gy, rx, y, 0); y += 36;
 
-            draw_text_left(renderer, font_btn_sm, "App Commands", g, lx, y, 0); y += 30;
-            draw_text_left(renderer, font_btn_sm, "Cmd + C", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Copy stack to clipboard", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Cmd + V", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Paste number", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Cmd + K", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "This help", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Cmd + I", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "About", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Cmd + U", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Check for updates", gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Cmd + Shift + U", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm,
+            draw_text_left(renderer, fu, "App Commands", g, lx, y, 0); y += 28;
+            snprintf(kb, sizeof(kb), "%s + C", modk);
+            draw_text_left(renderer, fu, kb, w, lx, y, 0);
+            draw_text_left(renderer, fu, "Copy stack to clipboard", gy, rx, y, 0); y += 25;
+            snprintf(kb, sizeof(kb), "%s + V", modk);
+            draw_text_left(renderer, fu, kb, w, lx, y, 0);
+            draw_text_left(renderer, fu, "Paste number", gy, rx, y, 0); y += 25;
+            snprintf(kb, sizeof(kb), "%s + K", modk);
+            draw_text_left(renderer, fu, kb, w, lx, y, 0);
+            draw_text_left(renderer, fu, "This help", gy, rx, y, 0); y += 25;
+            snprintf(kb, sizeof(kb), "%s + I", modk);
+            draw_text_left(renderer, fu, kb, w, lx, y, 0);
+            draw_text_left(renderer, fu, "About", gy, rx, y, 0); y += 25;
+            snprintf(kb, sizeof(kb), "%s + U", modk);
+            draw_text_left(renderer, fu, kb, w, lx, y, 0);
+            draw_text_left(renderer, fu, "Check for updates", gy, rx, y, 0); y += 25;
+            snprintf(kb, sizeof(kb), "%s + Shift + U", modk);
+            draw_text_left(renderer, fu, kb, w, lx, y, 0);
+            draw_text_left(renderer, fu,
                            update_check_at_startup_enabled() ? "Check at startup: on" : "Check at startup: off",
-                           gy, rx, y, 0); y += 26;
-            draw_text_left(renderer, font_btn_sm, "Cmd + Q", w, lx, y, 0);
-            draw_text_left(renderer, font_btn_sm, "Quit", gy, rx, y, 0); y += 34;
+                           gy, rx, y, 0); y += 25;
+            snprintf(kb, sizeof(kb), "%s + Q", modk);
+            draw_text_left(renderer, fu, kb, w, lx, y, 0);
+            draw_text_left(renderer, fu, "Quit", gy, rx, y, 0); y += 38;
 
-            draw_text_centered(renderer, font_btn_sm, "Click or press Esc to dismiss", gy, WIN_W/2, y, 0);
+            draw_text_centered(renderer, fu, "Click or press Esc to dismiss", gy, WIN_W / 2, y, 0);
             SDL_RenderPresent(renderer);
         } else if (show_about) {
-            SDL_SetRenderDrawColor(renderer, 20, 25, 30, 255);
+            SDL_SetRenderDrawColor(renderer, 20, 24, 27, 255);
             SDL_RenderClear(renderer);
-            fill_rounded_rect(renderer, 60, WIN_H/2 - 140, WIN_W - 120, 280, 12);
-            {
-                SDL_Rect border = { 60, WIN_H/2 - 140, WIN_W - 120, 280 };
-                SDL_SetRenderDrawColor(renderer, 100, 180, 160, 255);
-                SDL_RenderDrawRect(renderer, &border);
-            }
+            draw_rounded_card(renderer, 42, WIN_H / 2 - 140, WIN_W - 84, 280, 14,
+                              (SDL_Color){ 28, 34, 38, 255 },
+                              (SDL_Color){ 92, 198, 182, 220 });
 
-            SDL_Color w = { 240, 240, 240, 255 };
-            SDL_Color g = { 130, 220, 200, 255 };
-            SDL_Color gy = { 160, 160, 170, 255 };
-            int y = WIN_H/2 - 100;
+            SDL_Color w  = { 236, 240, 242, 255 };
+            SDL_Color g  = { 112, 208, 190, 255 };
+            SDL_Color gy = { 164, 174, 180, 255 };
+            TTF_Font *fu = font_ui ? font_ui : font_btn_sm;
+            int y = WIN_H / 2 - 96;
             {
                 char ver[64];
                 snprintf(ver, sizeof(ver), "MAC48GX %s", APP_VERSION);
-                draw_text_centered(renderer, font_btn_lg, ver, g, WIN_W/2, y, 0);
+                draw_text_centered(renderer, font_title ? font_title : font_btn_lg,
+                                   ver, g, WIN_W / 2, y, 0);
             }
-            y += 40;
-            draw_text_centered(renderer, font_btn_sm, "Saturn CPU Emulator for macOS", w, WIN_W/2, y, 0); y += 30;
-            draw_text_centered(renderer, font_btn_sm, "x48 by Eddie C. Dost (1994)", gy, WIN_W/2, y, 0); y += 24;
-            draw_text_centered(renderer, font_btn_sm, "droid48 by Arnaud Brochard", gy, WIN_W/2, y, 0); y += 24;
-            draw_text_centered(renderer, font_btn_sm, "macOS port: MAC48GX", gy, WIN_W/2, y, 0); y += 30;
-            draw_text_centered(renderer, font_btn_sm, "Licensed under GPL-3.0", g, WIN_W/2, y, 0); y += 35;
-            draw_text_centered(renderer, font_btn_sm, "Click or press Esc to dismiss", gy, WIN_W/2, y, 0);
+            y += 38;
+#ifdef __APPLE__
+            draw_text_centered(renderer, fu, "Saturn CPU Emulator for macOS", w, WIN_W / 2, y, 0); y += 30;
+#else
+            draw_text_centered(renderer, fu, "Saturn CPU Emulator for Linux", w, WIN_W / 2, y, 0); y += 30;
+#endif
+            draw_text_centered(renderer, fu, "x48 by Eddie C. Dost (1994)", gy, WIN_W / 2, y, 0); y += 24;
+            draw_text_centered(renderer, fu, "droid48 by Arnaud Brochard", gy, WIN_W / 2, y, 0); y += 24;
+            draw_text_centered(renderer, fu, "Desktop port: MAC48GX", gy, WIN_W / 2, y, 0); y += 30;
+            draw_text_centered(renderer, fu, "Licensed under GPL-3.0", g, WIN_W / 2, y, 0); y += 34;
+            draw_text_centered(renderer, fu, "Click or press Esc to dismiss", gy, WIN_W / 2, y, 0);
             SDL_RenderPresent(renderer);
         }
 
@@ -1793,15 +2470,25 @@ int main(int argc, char **argv)
     SDL_FreeCursor(cursor_hand);
     if (audio_dev > 0)
         SDL_CloseAudioDevice(audio_dev);
+    destroy_ui_textures();
     SDL_DestroyTexture(lcd_tex);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
-    if (font_btn)    TTF_CloseFont(font_btn);
-    if (font_btn_lg) TTF_CloseFont(font_btn_lg);
-    if (font_btn_sm) TTF_CloseFont(font_btn_sm);
-    if (font_shift)  TTF_CloseFont(font_shift);
-    if (font_label)  TTF_CloseFont(font_label);
-    if (font_title)  TTF_CloseFont(font_title);
+    if (font_btn)      TTF_CloseFont(font_btn);
+    if (font_btn_lg)   TTF_CloseFont(font_btn_lg);
+    if (font_btn_op)   TTF_CloseFont(font_btn_op);
+    if (font_btn_sm)   TTF_CloseFont(font_btn_sm);
+    if (font_btn_sup)  TTF_CloseFont(font_btn_sup);
+    if (font_btn_sym)  TTF_CloseFont(font_btn_sym);
+    if (font_shift)    TTF_CloseFont(font_shift);
+    if (font_label)    TTF_CloseFont(font_label);
+    if (font_sym_lbl)  TTF_CloseFont(font_sym_lbl);
+    if (font_sym_math) TTF_CloseFont(font_sym_math);
+    if (font_alpha)    TTF_CloseFont(font_alpha);
+    if (font_brand)    TTF_CloseFont(font_brand);
+    if (font_brand_sm) TTF_CloseFont(font_brand_sm);
+    if (font_title)    TTF_CloseFont(font_title);
+    if (font_ui)       TTF_CloseFont(font_ui);
     TTF_Quit();
     SDL_Quit();
 
