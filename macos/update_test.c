@@ -344,6 +344,38 @@ int main(void)
     char url[512];
     CHECK(release_asset_url(JSON, "SHA256SUMS", url, sizeof(url)) == 0 && strstr(url, "/SHA256SUMS") != NULL);
     CHECK(release_asset_url(JSON, "nothing.dmg", url, sizeof(url)) != 0);
+
+    /* Real GitHub Releases API asset shape: nested "uploader" object containing
+     * URI templates with '{' and '}' sits between "name" and "browser_download_url". */
+    const char *gh_json =
+        "{\"url\":\"https://api.github.com/repos/sbj-ee/MAC48GX/releases/1\","
+        "\"tag_name\":\"v9.0.0\",\"name\":\"SHA256SUMS\","
+        "\"author\":{\"login\":\"sbj-ee\",\"following_url\":\"https://api.github.com/users/sbj-ee/following{/other_user}\"},"
+        "\"assets\":["
+        "{\"name\":\"MAC48GX-v9.0.0.dmg\",\"label\":\"\","
+        "\"uploader\":{\"login\":\"github-actions[bot]\",\"name\":\"SHA256SUMS\","
+        "\"following_url\":\"https://api.github.com/users/github-actions%5Bbot%5D/following{/other_user}\","
+        "\"gists_url\":\"https://api.github.com/users/github-actions%5Bbot%5D/gists{/gist_id}\"},"
+        "\"size\":4363182,\"digest\":\"sha256:abc\","
+        "\"browser_download_url\":\"https://github.com/sbj-ee/MAC48GX/releases/download/v9.0.0/MAC48GX-v9.0.0.dmg\"},"
+        "{\"name\":\"missing-url.dmg\",\"uploader\":{\"login\":\"bot\"}},"
+        "{\"browser_download_url\":\"https://github.com/sbj-ee/MAC48GX/releases/download/v9.0.0/SHA256SUMS\","
+        "\"uploader\":{\"login\":\"bot\"},\"name\":\"SHA256SUMS\"},"
+        "{\"name\":\"SHA256SUMS.minisig\",\"uploader\":{\"login\":\"bot\",\"url\":\"https://example.com/{a}\"},"
+        "\"browser_download_url\":\"https://github.com/sbj-ee/MAC48GX/releases/download/v9.0.0/SHA256SUMS.minisig\"},"
+        "{\"name\":\"evil.dmg\",\"uploader\":{\"login\":\"bot\"},"
+        "\"browser_download_url\":\"https://evil.example/sbj-ee/MAC48GX/releases/download/v9.0.0/evil.dmg\"}"
+        "]}";
+    CHECK(release_asset_url(gh_json, "MAC48GX-v9.0.0.dmg", url, sizeof(url)) == 0 &&
+          strcmp(url, "https://github.com/sbj-ee/MAC48GX/releases/download/v9.0.0/MAC48GX-v9.0.0.dmg") == 0);
+    CHECK(release_asset_url(gh_json, "SHA256SUMS", url, sizeof(url)) == 0 &&
+          strcmp(url, "https://github.com/sbj-ee/MAC48GX/releases/download/v9.0.0/SHA256SUMS") == 0);
+    CHECK(release_asset_url(gh_json, "SHA256SUMS.minisig", url, sizeof(url)) == 0 &&
+          strcmp(url, "https://github.com/sbj-ee/MAC48GX/releases/download/v9.0.0/SHA256SUMS.minisig") == 0);
+    /* Must not steal the next asset's browser_download_url */
+    CHECK(release_asset_url(gh_json, "missing-url.dmg", url, sizeof(url)) != 0);
+    /* Must still enforce URL trust policy */
+    CHECK(release_asset_url(gh_json, "evil.dmg", url, sizeof(url)) != 0);
     release_dmg_name("v1.1.0", url, sizeof(url));
     CHECK(strcmp(url, "MAC48GX-v1.1.0.dmg") == 0);
     CHECK(version_compare("v1.1.0", "v1.0.3") > 0);
@@ -369,6 +401,7 @@ int main(void)
 
     setup_release("fake dmg bytes", "fake dmg bytes", 1);
     CHECK(update_download_verified(JSON, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) == 0);
+    CHECK(update_download_verified(gh_json, "v9.0.0", "MAC48GX-v9.0.0.dmg", dl, pub_b64, fake_fetch, path, sizeof(path), err, sizeof(err)) == 0);
     CHECK(access(path, F_OK) == 0);
     unlink(path);
 

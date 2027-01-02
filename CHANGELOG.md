@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.6 — Fix in-app update download on GitHub releases
+
+- **Fixed in-app updater failing with "This release has no SHA256SUMS".**
+  GitHub's Releases API includes a nested `uploader` object (and URI
+  templates containing `{` and `}`) between each asset's `name` and
+  `browser_download_url`. The asset URL parser previously scanned for the
+  first `}` after `"name"`, which matched inside `uploader` and made
+  `release_asset_url()` fail on every real release (affecting v1.2.0 through
+  v1.2.5 on both macOS and Linux). The parser now walks the `assets` array
+  properly, skipping nested objects and string values.
+- Already-installed copies of v1.2.0–v1.2.5 need a one-time manual update to
+  v1.2.6 (or v1.2.5); updates from v1.2.6 onward will install in place as
+  intended.
+
 ## 1.2.5 — Linux updates install themselves
 
 - **Linux: Install now installs the update in place.** After the new
