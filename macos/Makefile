@@ -114,6 +114,7 @@ $(TARGET): $(OBJS)
 	@cp -n $(JNI)/rom  $(BUILD)/rom  2>/dev/null || true
 	@cp -n $(JNI)/ram  $(BUILD)/ram  2>/dev/null || true
 	@cp -n $(ASSETS)/Asana-Math.ttf $(BUILD)/Asana-Math.ttf 2>/dev/null || true
+	@cp -n $(ASSETS)/ArchivoNarrow-Bold.ttf $(BUILD)/ArchivoNarrow-Bold.ttf 2>/dev/null || true
 	@test -f $(JNI)/hp48 && cp -n $(JNI)/hp48 $(BUILD)/hp48 2>/dev/null || true
 
 run: all
@@ -142,6 +143,7 @@ bundle: all
 	@sed 's/0\.1\.1/$(VERSION)/g' $(MAC)/Info.plist > "$(APP_DIR)/Contents/Info.plist"
 	@cp $(MAC)/MAC48GX.icns "$(APP_DIR)/Contents/Resources/" 2>/dev/null || true
 	@cp $(ASSETS)/Asana-Math.ttf "$(APP_DIR)/Contents/Resources/" 2>/dev/null || true
+	@cp $(ASSETS)/ArchivoNarrow-Bold.ttf "$(APP_DIR)/Contents/Resources/" 2>/dev/null || true
 	@cp -n $(JNI)/rom "$(APP_DIR)/Contents/Resources/rom" 2>/dev/null || true
 	@cp -n $(JNI)/ram "$(APP_DIR)/Contents/Resources/ram" 2>/dev/null || true
 	@test -f $(JNI)/hp48 && cp -n $(JNI)/hp48 "$(APP_DIR)/Contents/Resources/hp48" 2>/dev/null || true
@@ -189,7 +191,7 @@ deb: all
 	    "$(DEB_ROOT)/usr/share/applications" "$(DEB_ROOT)/usr/share/icons/hicolor/256x256/apps" \
 	    "$(DEB_ROOT)/usr/share/doc/mac48gx"
 	@install -m 0755 -s $(TARGET) "$(DEB_ROOT)/usr/lib/mac48gx/MAC48GX"
-	@install -m 0644 $(JNI)/rom $(JNI)/ram $(ASSETS)/Asana-Math.ttf "$(DEB_ROOT)/usr/lib/mac48gx/"
+	@install -m 0644 $(JNI)/rom $(JNI)/ram $(ASSETS)/Asana-Math.ttf $(ASSETS)/ArchivoNarrow-Bold.ttf "$(DEB_ROOT)/usr/lib/mac48gx/"
 	@test -f $(JNI)/hp48 && install -m 0644 $(JNI)/hp48 "$(DEB_ROOT)/usr/lib/mac48gx/" || true
 	@install -m 0755 linux/mac48gx "$(DEB_ROOT)/usr/bin/mac48gx"
 	@install -m 0644 linux/mac48gx.desktop "$(DEB_ROOT)/usr/share/applications/mac48gx.desktop"
