@@ -71,10 +71,36 @@ typedef int (*update_copy_fn)(const char *src, const char *dst);
 int update_swap_bundle(const char *src_app, const char *bundle, update_copy_fn copy,
                        char *err, int err_len);
 
+/* Linux: build the argv that installs a verified .deb:
+ *   /usr/bin/pkexec /usr/bin/apt-get install -y <deb_path>
+ * argv gets 6 entries (the last NULL). Returns -1, with argv[0] NULL, when
+ * the package isn't verified, the path isn't absolute and clean (no "." or
+ * ".." components), or it isn't a .deb. No shell is involved. */
+int update_linux_install_argv(const char *deb_path, int verified, char **argv, int argv_len);
+
+/* Run an installer argv (no shell); returns its exit status, or -1 if it
+ * couldn't be started. */
+typedef int (*update_run_fn)(char *const argv[], void *ctx);
+
+/* Linux: install the verified .deb at deb_path (asset, in dir) in place.
+ * Checks pkexec and apt-get exist, that this process runs the binary the
+ * .deb installs (running_exe == /usr/lib/mac48gx/MAC48GX), that the file is
+ * in a private 0700 folder owned by this user, and verifies the package
+ * again (signature, trusted comment for tag, SHA-256). Then runs
+ * update_linux_install_argv() through run (NULL: posix_spawn, no shell).
+ * Returns INST_INSTALLED (offer a restart), INST_DONE (not installed; msg
+ * says why and gives the sudo apt install command; keep the package), or
+ * INST_FAILED (msg says why; delete the download). */
+int update_linux_install_deb(const char *dir, const char *deb_path, const char *tag, const char *asset,
+                             const char *pubkey_b64, const char *running_exe,
+                             const char *pkexec, const char *apt_get, update_run_fn run, void *ctx,
+                             char *msg, int msg_len);
+
 /* asset is the package file to fetch: release_package_name() (the .dmg on
  * macOS, the .deb on Linux). On Linux the verified .deb is kept and the
- * dialog gives the `sudo apt install` command (INST_DONE); installing it
- * needs root, which the app doesn't ask for.
+ * dialog installs it in place with pkexec apt-get and offers a restart
+ * (INST_INSTALLED), or, when that isn't possible, gives the
+ * `sudo apt install` command (INST_DONE).
  * Run the verified download in the calling thread (the tests use this with
  * a fake fetcher). fetch(url, dest_path) returns 0 on success. dir must
  * exist. On success *out_path is the verified .dmg. */
